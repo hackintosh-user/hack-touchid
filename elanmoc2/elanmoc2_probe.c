@@ -247,7 +247,7 @@ static int probe_exchange(libusb_device_handle *h, const probe_cmd_t *c,
 
 int elanmoc2_probe_run(int debug) {
     g_dbg = debug;
-    printf("ELAN WBF probe (04f3:0c4c), read-only, nothing is written to the sensor's storage\n");
+    printf("ELAN WBF probe (04f3:0c4c or 04f3:0c00), read-only, nothing is written to the sensor's storage\n");
 
     libusb_context *ctx = NULL;
     if (libusb_init(&ctx) < 0) {
@@ -263,10 +263,11 @@ int elanmoc2_probe_run(int debug) {
     for (ssize_t i = 0; i < n; i++) {
         struct libusb_device_descriptor d;
         if (libusb_get_device_descriptor(list[i], &d) != 0) continue;
-        if (d.idVendor == ELANMOC2_VID && d.idProduct == ELANMOC2_PID_0C4C) { found = list[i]; break; }
+        if (d.idVendor == ELANMOC2_VID &&
+            (d.idProduct == ELANMOC2_PID_0C4C || d.idProduct == ELANMOC2_PID_0C00)) { found = list[i]; break; }
     }
     if (!found) {
-        printf("sensor 04f3:0c4c not found on the USB bus.\n"
+        printf("sensor 04f3:0c4c or 04f3:0c00 not found on the USB bus.\n"
                "Check that it shows up in System Information > USB and is powered in your USBMap.\n");
         libusb_free_device_list(list, 1);
         libusb_exit(ctx);
