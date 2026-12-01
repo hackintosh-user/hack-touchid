@@ -82,6 +82,17 @@
 #include "vfs7552_probe.h"
 #include "vfs7552_firmware.h"
 #endif
+#ifdef HT_WITH_EGIS
+/* EGIS ETU905A80-E (1c7a:05a1): libusb-only read-only probe. Only compiled in
+ * when the build includes the egis family, see scripts/build_client.sh. */
+#include "egis_probe.h"
+#endif
+
+#ifdef HT_WITH_ELANMOC2
+/* ELAN WBF (04f3:0c4c): libusb-only read-only probe. Only compiled in when
+ * the build includes the elanmoc2 family, see scripts/build_client.sh. */
+#include "elanmoc2_probe.h"
+#endif
 
 #define VFS5011_VID 0x138a
 #define VFS5011_PID 0x0018
@@ -477,6 +488,11 @@ static int sensor_can_enroll_verify(const hack_touchid_sensor_t *s) {
     return s && (s->backend_available || is_upek_sensor(s));
 }
 
+/* ELAN is capture-test-only; never send the VFS5011 init sequence to it. */
+static int is_elan_sensor(const hack_touchid_sensor_t *s) {
+    return s && s->vid == 0x04f3 && s->pid == 0x0c6e;
+}
+
 /* Image width varies by sensor; height is always however many rows
  * that sensor's capture produced this swipe. vfs5011_extract_template()
  * (despite its name) is genuinely sensor-generic -- any width*height
@@ -499,6 +515,11 @@ static int current_sensor_image_width(void) {
  * through Enroll/Verify. VFS5011 remains the default/fallback so
  * existing behavior for that sensor is completely unchanged. */
 static unsigned char *capture_fingerprint_image(libusb_device_handle *handle, int *out_height) {
+    if (is_elan_sensor(g_detected_sensor)) {
+        *out_height = 0;
+        fprintf(stderr, "ELAN uses the dedicated capture-only test [E].\n");
+        return NULL;
+    }
     if (is_upek_sensor(g_detected_sensor)) {
         return upek_capture_fingerprint_image(handle, out_height);
     }
@@ -506,6 +527,7 @@ static unsigned char *capture_fingerprint_image(libusb_device_handle *handle, in
 }
 
 static int open_device(void) {
+    if (is_elan_sensor(g_detected_sensor)) return -1;
     if (libusb_init(&g_ctx) < 0) return -1;
     libusb_set_option(g_ctx, LIBUSB_OPTION_LOG_LEVEL, LIBUSB_LOG_LEVEL_NONE);
 
@@ -812,6 +834,18 @@ static bool g_verify_test_mode = false;
  * Both survive the sudo re-exec. */
 static bool g_probe_7552_mode = false;
 static bool g_fetch_fw_7552_mode = false;
+
+/* Set by argv parsing in main() for the EGIS ETU905A80-E (1c7a:05a1) tester
+ * flag. --probe-egis: read-only USB probe (descriptors, start-up control reads
+ * and four query commands), nothing is written to the sensor. Survives the
+ * sudo re-exec. */
+static bool g_probe_egis_mode = false;
+
+/* Set by argv parsing in main() for the ELAN WBF (04f3:0c4c) tester flag.
+ * --probe-0c4c: read-only USB probe (descriptors, firmware version and the
+ * enrolled finger count), nothing is written to the sensor. Survives the
+ * sudo re-exec. */
+static bool g_probe_0c4c_mode = false;
 
 /* Set by argv parsing in main() when "--check-updates" is passed.
  * Same headless-dispatch pattern as g_diag_pid_mode/g_deploy_agent_mode
@@ -1269,6 +1303,10 @@ static void ui_section(const char *title) {
 
 /* One status line: state 1 = good (green dot), 0 = needs attention (yellow),
  * -1 = unknown (dim). The note is dim text after the value. */
+/* Fingerprint for sudo/su (defined with the Settings code further down). */
+static bool pam_installed(void);
+static bool pam_switched_on(void);
+
 static void ui_status_row(int state, const char *label, const char *value, const char *note) {
     const char *col = state > 0 ? VFSC_GREEN : (state == 0 ? VFSC_YELLOW : VFSC_DIM);
     printf(" %s%s%s %s%-15s%s%s%s%s", col, state > 0 ? UI_ON : UI_OFF, VFSC_RESET,
@@ -2006,6 +2044,10 @@ static void print_menu(void) {
     ui_status_row(deployed ? 1 : 0, "Service", deployed ? "Deployed" : "Not deployed", NULL);
     ui_status_row(volume_ready ? 1 : 0, "Volume", volume_ready ? "Configured" : "Not set up", NULL);
     ui_status_row(accessibility_ready ? 1 : 0, "Accessibility", accessibility_ready ? "Granted" : "Not detected", NULL);
+    if (!pam_installed())
+        ui_status_row(0, "Sudo", "Fingerprint not set up", "Settings [P]");
+    else
+        ui_status_row(pam_switched_on() ? 1 : -1, "Sudo", pam_switched_on() ? "Fingerprint ON" : "Fingerprint OFF", NULL);
 
     /* Not a live check either, same reasoning as Fingers below. */
     password_state_load();
@@ -2060,7 +2102,10 @@ static void print_menu(void) {
     if (is_upek_sensor(g_detected_sensor)) {
         tools[nt++] = (ui_item_t){ "U", "Test Capture", "experimental", false };
     }
-    if (g_detected_sensor && !is_metallica_mis_sensor(g_detected_sensor)) {
+    if (is_elan_sensor(g_detected_sensor)) {
+        tools[nt++] = (ui_item_t){ "E", "Test Capture", "ELAN, experimental", false };
+    }
+    if (g_detected_sensor && !is_metallica_mis_sensor(g_detected_sensor) && !is_elan_sensor(g_detected_sensor)) {
         tools[nt++] = (ui_item_t){ "C", "View Fingerprint", NULL, false };
         tools[nt++] = (ui_item_t){ "T", "Sensor Test", NULL, false };
     }
@@ -2128,8 +2173,11 @@ static void print_usage(void) {
     printf("                      (experimental, tester tool, run with --debug)\n");
     printf("  --verify-test       Metallica MIS: calibrate, touch once, match against a print saved by\n");
     printf("                      --enroll-test and exit (experimental, run with --debug)\n");
+    printf("  --capture-elan      ELAN 04f3:0c6e: capture statistics only, no auth setup or image save\n");
     printf("  --probe-7552        VFS7552 (138a:0092): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --fetch-fw-7552     VFS7552: download HP's SoftPaq, verify it and extract the firmware, then exit\n");
+    printf("  --probe-egis        EGIS ETU905A80-E (1c7a:05a1): read-only USB probe and exit (tester tool, run with --debug)\n");
+    printf("  --probe-0c4c        ELAN WBF (04f3:0c4c): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --cli               Skip the preference pane question and start the CLI client\n");
     printf("  --pane              Open the installed preference pane instead of the CLI client\n");
     printf("  --list-fingers      Print the enrolled prints as JSON and exit (used by the Settings pane)\n");
@@ -4101,6 +4149,31 @@ static void do_test_upek_capture(void) {
             width, height, tmpl.nrows, MIN_MINUTIAE, debug_path);
 }
 
+/* Separate process keeps the first ELAN port capture-only and avoids the
+ * client's generic open/reset and NBIS paths. argv is passed without a shell. */
+static int run_elan_capture_test(void) {
+    char path[PATH_MAX];
+    int n = snprintf(path, sizeof(path), "%s/elan_capture_test", g_exec_dir);
+    if (n < 0 || (size_t)n >= sizeof(path) || access(path, X_OK) != 0) {
+        vfsc_err("ELAN capture test is not built. Run ./prep_and_build.sh --sensor elan --no-pane\n");
+        return 1;
+    }
+    pid_t child = fork();
+    if (child < 0) { perror("ELAN capture fork"); return 1; }
+    if (child == 0) {
+        execl(path, path, "--frames", "400", (char *)NULL);
+        perror("ELAN capture exec");
+        _exit(127);
+    }
+    int status;
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno == EINTR) continue;
+        perror("ELAN capture wait"); return 1;
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1;
+}
+
 /* [C] View Fingerprint -- captures one swipe and saves it as a
  * viewable .pgm image, purely for visual inspection. Deliberately
  * lighter-weight than do_enroll()/do_verify(): no minutiae
@@ -5428,6 +5501,136 @@ static void do_settings_toggle_live_update(void) {
     }
 }
 
+/* ------------------------------------------------------------------ *
+ * Fingerprint for sudo and su (PAM module, v2.1.0)
+ * ------------------------------------------------------------------ *
+ * shared/pam/ holds a PAM module (pam_hacktouchid.so) that asks the root
+ * fingerprint daemon over a root-only socket. It is installed by
+ * hack-touchid-pam-install.sh (module in /usr/local/lib/pam, the user in
+ * pam_users.conf, one line in /etc/pam.d/sudo_local). The on/off switch is a
+ * flag file the daemon's PAM socket reads on every request, the same file the
+ * System Settings pane toggles through the daemon: present = OFF, absent = ON.
+ * Deploy installs it automatically when it is missing. */
+#define PAM_MODULE_PATH        "/usr/local/lib/pam/pam_hacktouchid.so"
+#define PAM_DISABLED_FLAG_PATH "/Library/Application Support/VFS5011/pam_disabled" /* keep in sync with VFS5011_PAM_DISABLED_FLAG_PATH */
+#define PAM_INSTALL_SCRIPT     "shared/pam/hack-touchid-pam-install.sh"
+
+static void print_settings_group(const char *title); /* defined with the Settings menu below */
+
+static bool pam_installed(void) { return access(PAM_MODULE_PATH, F_OK) == 0; }
+static bool pam_switched_on(void) { return access(PAM_DISABLED_FLAG_PATH, F_OK) != 0; }
+
+static const char *pam_state_label(void) {
+    if (!pam_installed()) return "not installed";
+    return pam_switched_on() ? "ON" : "OFF";
+}
+
+/* Runs the install script (the client is root already) with one action, captured.
+ * The script's own output is only shown when it fails. Returns true on exit status 0. */
+static bool pam_run_script(const char *action) {
+    const char *sudo_user = getenv("SUDO_USER");
+    if (strcmp(action, "install") == 0 && (!sudo_user || !*sudo_user || strcmp(sudo_user, "root") == 0)) {
+        vfsc_err("Run the client with sudo from your own account (not as root) so the fingerprint is enabled for you.\n\n");
+        return false;
+    }
+    char cmd[PATH_MAX + 64];
+    snprintf(cmd, sizeof(cmd), "bash \"%s\" %s 2>&1", ht_script(PAM_INSTALL_SCRIPT), action);
+    FILE *fp = popen(cmd, "r");
+    char captured[4096] = {0};
+    if (fp) {
+        char line[512];
+        while (fgets(line, sizeof(line), fp))
+            strncat(captured, line, sizeof(captured) - strlen(captured) - 1);
+    }
+    int status = fp ? pclose(fp) : -1;
+    if (status != 0) {
+        printf("\n%s\n", captured);
+        vfsc_err("Fingerprint for sudo and su: '%s' failed (exit status %d), see the output above.\n\n", action, status);
+        return false;
+    }
+    return true;
+}
+
+/* Turns the fingerprint for sudo/su on or off without touching /etc/pam.d. */
+static bool pam_set_switch(bool on) {
+    if (on) {
+        if (unlink(PAM_DISABLED_FLAG_PATH) != 0 && errno != ENOENT) {
+            vfsc_err("Failed to remove %s: %s\n\n", PAM_DISABLED_FLAG_PATH, strerror(errno));
+            return false;
+        }
+        return true;
+    }
+    system("mkdir -p \"/Library/Application Support/VFS5011\"");
+    FILE *f = fopen(PAM_DISABLED_FLAG_PATH, "w");
+    if (!f) {
+        vfsc_err("Failed to write %s: %s\n\n", PAM_DISABLED_FLAG_PATH, strerror(errno));
+        return false;
+    }
+    fprintf(f, "disabled at %ld\n", (long)time(NULL));
+    fclose(f);
+    chmod(PAM_DISABLED_FLAG_PATH, 0644); /* the System Settings pane reads it */
+    return true;
+}
+
+/* Deploy calls this: installs the module when it is missing. Never fails Deploy. */
+static void pam_ensure_installed(void) {
+    if (pam_installed()) return;
+    printf("%sSetting up fingerprint for sudo and su...%s\n", VFSC_DIM, VFSC_RESET);
+    if (pam_run_script("install")) {
+        vfsc_ok("Fingerprint for sudo and su is ON. Try it in a new terminal: sudo -k && sudo true\n\n");
+    } else {
+        vfsc_warn("Fingerprint for sudo and su was not set up. Deploy itself succeeded; retry with Settings [P].\n\n");
+    }
+}
+
+static void do_settings_pam(void) {
+    char line[64];
+    for (;;) {
+        print_banner();
+        printf("\n");
+        print_settings_group("FINGERPRINT FOR SUDO AND SU");
+        printf(" Status: %s%s%s\n", VFSC_BOLD, pam_state_label(), VFSC_RESET);
+        printf(" Swipe or touch instead of typing the password in sudo, su and any terminal.\n");
+        printf(" The password always still works (wrong finger, timeout, SSH, scripts).\n\n");
+        printf(" %s[1]%s %s\n", VFSC_BOLD, VFSC_RESET, pam_installed() ? "Reinstall the module" : "Install");
+        if (pam_installed())
+            printf(" %s[2]%s Turn %s\n", VFSC_BOLD, VFSC_RESET, pam_switched_on() ? "OFF" : "ON");
+        if (pam_installed())
+            printf(" %s[3]%s Uninstall\n", VFSC_BOLD, VFSC_RESET);
+        printf("\n %s[B]%s Back\n ", VFSC_BOLD, VFSC_RESET);
+        ui_hrule(UI_WIDTH - 2, VFSC_DIM);
+        printf("\n\n");
+        ui_prompt("Sudo fingerprint");
+
+        if (!fgets(line, sizeof(line), stdin)) { printf("\n"); return; }
+        size_t len = strlen(line);
+        while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r' || line[len-1] == ' ')) line[--len] = '\0';
+        if (len == 0) continue;
+        printf("\n");
+
+        switch (line[0]) {
+            case '1':
+                if (pam_run_script("install"))
+                    vfsc_ok("Installed. Try it in a new terminal: sudo -k && sudo true\n\n");
+                break;
+            case '2':
+                if (!pam_installed()) { vfsc_err("Install it first with [1].\n\n"); break; }
+                if (pam_set_switch(!pam_switched_on()))
+                    vfsc_ok("Fingerprint for sudo and su is now %s.\n\n", pam_switched_on() ? "ON" : "OFF");
+                break;
+            case '3':
+                if (!pam_installed()) { vfsc_err("It is not installed.\n\n"); break; }
+                if (pam_run_script("uninstall")) {
+                    unlink(PAM_DISABLED_FLAG_PATH);
+                    vfsc_ok("Removed. sudo asks for the password only.\n\n");
+                }
+                break;
+            case 'B': case 'b': return;
+            default: vfsc_err("Unrecognized option '%s'. Choose 1-3 or B.\n\n", line);
+        }
+    }
+}
+
 /* Defined further down in the updater section. */
 static void do_settings_recent_commits(void);
 static void do_settings_switch_branch(void);
@@ -5627,6 +5830,10 @@ static void print_settings_menu(void) {
     printf(" %s[L]%s Swipe to Lock Sensitivity (current: %d rows)\n", VFSC_BOLD, VFSC_RESET, read_lockswipe_min_height());
     printf("\n");
 
+    print_settings_group("SUDO & TERMINAL");
+    printf(" %s[P]%s Fingerprint for sudo and su (current: %s)\n", VFSC_BOLD, VFSC_RESET, pam_state_label());
+    printf("\n");
+
     if (is_vfs5011_sensor()) {
         print_settings_group("SENSOR LED");
         printf(" %s[LED]%s Sensor LED Settings (brightness: %d%%, red on wrong finger: %s)\n", VFSC_BOLD, VFSC_RESET,
@@ -5699,9 +5906,10 @@ static void do_settings_menu(void) {
             case '9': do_settings_setup_fpov(); break;
             case 'U': case 'u': do_settings_toggle_live_update(); break;
             case 'L': case 'l': do_settings_lockswipe_sensitivity(); break;
+            case 'P': case 'p': do_settings_pam(); break;
             case 'B': case 'b': return;
             default:
-                vfsc_err("Unrecognized option '%s'. Choose 1-9, L, U, CU, CM, LED or B.\n\n", line);
+                vfsc_err("Unrecognized option '%s'. Choose 1-9, L, P, U, CU, CM, LED or B.\n\n", line);
         }
     }
 }
@@ -6166,6 +6374,9 @@ static bool do_deploy(void) {
             vfsc_warn("Menu bar app bundle not found in shared/menubar/build, skipped.\n\n");
         }
     }
+
+    /* Fingerprint for sudo and su (v2.1.0): installed automatically, non-fatal. */
+    pam_ensure_installed();
 
     offer_preference_pane();
 
@@ -8982,7 +9193,45 @@ static int run_vfs7552_tools(void) {
 #endif
 }
 
+/* --probe-egis: EGIS ETU905A80-E (1c7a:05a1) tester tool. Returns the process
+ * exit code. In a build without the egis family it only tells the user how to
+ * rebuild. */
+static int run_egis_tools(void) {
+#ifdef HT_WITH_EGIS
+    return egis_probe_run(g_metallica_mis_debug);
+#else
+    vfsc_warn("This build has no EGIS support (it was built for a different sensor).\n");
+    vfsc_warn("Rebuild with:\n");
+    vfsc_warn("  ./prep_and_build.sh --sensor egis\n");
+    return 1;
+#endif
+}
+
+/* --probe-0c4c: ELAN WBF (04f3:0c4c) tester tool. Returns the process exit
+ * code. In a build without the elanmoc2 family it only tells the user how
+ * to rebuild. */
+static int run_elanmoc2_tools(void) {
+#ifdef HT_WITH_ELANMOC2
+    return elanmoc2_probe_run(g_metallica_mis_debug);
+#else
+    vfsc_warn("This build has no ELAN WBF support (it was built for a different sensor).\n");
+    vfsc_warn("Rebuild with:\n");
+    vfsc_warn("  ./prep_and_build.sh --sensor elanmoc2\n");
+    return 1;
+#endif
+}
+
 int main(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--capture-elan") == 0) {
+            if (argc != 2) {
+                vfsc_err("--capture-elan must be used by itself.\n");
+                return 2;
+            }
+            init_exec_dir(argv[0]);
+            return run_elan_capture_test();
+        }
+    }
     /* Checked in its own pass, before anything else (including the
      * sudo re-exec below) -- seeing -h/--help should never require a
      * password prompt. */
@@ -9065,6 +9314,14 @@ int main(int argc, char **argv) {
             g_fetch_fw_7552_mode = true;
             g_verbose_boot = false;
         }
+        if (strcmp(argv[i], "--probe-egis") == 0) {
+            g_probe_egis_mode = true;
+            g_verbose_boot = false;
+        }
+        if (strcmp(argv[i], "--probe-0c4c") == 0) {
+            g_probe_0c4c_mode = true;
+            g_verbose_boot = false;
+        }
         if (strcmp(argv[i], "--fpbootd-daemon") == 0) {
             g_fpbootd_daemon_mode = true;
         }
@@ -9128,7 +9385,7 @@ int main(int argc, char **argv) {
      * to however many flags actually apply. */
     if (geteuid() != 0) {
         vfsc_err("Root privileges are required to access the USB device — requesting via sudo...\n");
-        char *sudo_argv[32];
+        char *sudo_argv[40];
         int ai = 0;
         sudo_argv[ai++] = "sudo";
         sudo_argv[ai++] = argv[0];
@@ -9148,6 +9405,8 @@ int main(int argc, char **argv) {
         if (g_verify_test_mode) sudo_argv[ai++] = "--verify-test";
         if (g_probe_7552_mode) sudo_argv[ai++] = "--probe-7552";
         if (g_fetch_fw_7552_mode) sudo_argv[ai++] = "--fetch-fw-7552";
+        if (g_probe_egis_mode) sudo_argv[ai++] = "--probe-egis";
+        if (g_probe_0c4c_mode) sudo_argv[ai++] = "--probe-0c4c";
         if (g_fpbootd_daemon_mode) sudo_argv[ai++] = "--fpbootd-daemon";
         if (g_fingers_cmd == HT_FINGERS_LIST) sudo_argv[ai++] = "--list-fingers";
         if (g_fingers_cmd == HT_FINGERS_RENAME) sudo_argv[ai++] = "--rename-finger";
@@ -9264,6 +9523,18 @@ int main(int argc, char **argv) {
      * daemon or any stored print, so they dispatch before everything else. */
     if (g_probe_7552_mode || g_fetch_fw_7552_mode) {
         return run_vfs7552_tools();
+    }
+
+    /* --probe-egis: EGIS tester tool, same reasoning as the VFS7552 tools
+     * above. */
+    if (g_probe_egis_mode) {
+        return run_egis_tools();
+    }
+
+    /* --probe-0c4c: ELAN WBF tester tool, same reasoning as the VFS7552
+     * tools above. */
+    if (g_probe_0c4c_mode) {
+        return run_elanmoc2_tools();
     }
 
     /* --enroll-test: headless Metallica MIS enrollment test, same
@@ -9457,8 +9728,16 @@ int main(int argc, char **argv) {
                     ran_action = false;
                 }
                 break;
+            case 'E': case 'e':
+                if (is_elan_sensor(g_detected_sensor)) {
+                    (void)run_elan_capture_test();
+                } else {
+                    vfsc_warn("No ELAN sensor detected.\n");
+                    ran_action = false;
+                }
+                break;
             case 'C': case 'c':
-                if (g_detected_sensor && !is_metallica_mis_sensor(g_detected_sensor)) {
+                if (g_detected_sensor && !is_metallica_mis_sensor(g_detected_sensor) && !is_elan_sensor(g_detected_sensor)) {
                     sensor_yield_begin();
                     do_view_fingerprint();
                     sensor_yield_end();
@@ -9468,7 +9747,7 @@ int main(int argc, char **argv) {
                 }
                 break;
             case 'T': case 't':
-                if (g_detected_sensor && !is_metallica_mis_sensor(g_detected_sensor)) {
+                if (g_detected_sensor && !is_metallica_mis_sensor(g_detected_sensor) && !is_elan_sensor(g_detected_sensor)) {
                     sensor_yield_begin();
                     do_sensor_test();
                     sensor_yield_end();
