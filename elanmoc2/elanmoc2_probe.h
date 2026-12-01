@@ -5,7 +5,8 @@
  * elanmoc2_probe.h
  *
  * First base of the ELAN match-on-chip backend for the "elanmoc2" family
- * (ELAN WBF / ELAN:ARM-M4, 04f3:0c4c, GitHub issue #16). This is a READ-ONLY
+ * (ELAN WBF / ELAN:ARM-M4, 04f3:0c4c, GitHub issue #16, and 04f3:0c00, issue #26).
+ * This is a READ-ONLY
  * probe: it finds the sensor, prints its USB descriptors, claims interface 0
  * and sends exactly two short query commands (firmware version and the number
  * of enrolled fingers) in the framing that the Linux elanmoc2 driver uses.
@@ -21,6 +22,7 @@
 
 #define ELANMOC2_VID       0x04f3
 #define ELANMOC2_PID_0C4C  0x0c4c
+#define ELANMOC2_PID_0C00  0x0c00   /* GitHub issue #26, same Linux elanmoc2 driver family */
 
 /* Returns 0 if the sensor answered at least one query (any non-empty reply,
  * with or without the 0x40 prefix), 1 if it was found but did not answer (or could not be opened or
