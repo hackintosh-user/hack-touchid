@@ -46,8 +46,12 @@ This Table will have the currently Supported Sensors or sensors in **Development
 | UPEK TouchStrip        | 147e | 2016 | **Developing & actively Testing (thanks u/Cold_Salamander7764!)**             | **Features in development**.     |  
 | Synaptics VFS7552      | 138A | 0092 | **Developing & actively Testing (thanks priyashgawande-commits!)**            | **Features in development**.     | 
 | ELAN                   | 04f3 | 0c6e | **Developing, capture-only test on the `elan-0c6e` branch (thanks @s17765152890-gif!)** | **Features in development**.     |
-| EGIS ETU905A80-E       | 1c7a | 05a1 | **Planned support** (requested in issue #15)                                  | **Planned.**                     |
-| ELAN WBF               | 04f3 | 0c4c | **Developing, read-only probe on the `elan-0c4c` branch** (issue #16)         | **Features in development**.     |
+| EGIS ETU905A80-E       | 1c7a | 05a1 | **Developing, read-only probe (`--probe-egis`)** (issue #15)                     | **Features in development**.     |
+| ELAN WBF               | 04f3 | 0c4c | **Developing, read-only probe (`--probe-0c4c`)** (issue #16)                  | **Features in development**.     |
+| Synaptics VFS7552      | 138a | 00ab | **Planned support** (requested in issue #13)                                  | **Planned.**                     |
+| Broadcom BCM5880       | 0a5c | 5834 | **Planned support** (requested in issue #21)                                  | **Planned.**                     |
+| Goodix USB             | 27c6 | 5125 | **Planned support** (requested in issue #22)                                  | **Planned.**                     |
+| Chipsailing CS9711     | 2541 | 0236 | **Planned support** (requested in issue #24)                                  | **Planned.**                     |
 
  * Please Keep in Mind that some sensor names are **too long to fit in the table** the VID:PID for each currently or planned sensor will be in the table and regardless the client itself checks if your sensor is supported.
  * Please also keep in mind that when you want to open a **Github Issue** that the sensor VID:PID is **Required**. I won't be able to help if you open an issue and say my sensor doesn't work.
@@ -333,10 +337,10 @@ List as goes:
   open-source libfprint driver directly instead (see Acknowledgments).
 - Targets macOS 14 Sonoma and later only; the client prints a warning if
   run on an older Darwin version.
-- No PAM module exists for `sudo` in a terminal. An Accessibility-based
-  approach for `sudo` prompts was prototyped during development and
-  intentionally removed to keep scope limited to lock screen and System
-  Settings authentication. (there are still plans to attempt implementing this. But unknown if Modern macOS allows this type of access within the user space-range)
+- Fingerprint for `sudo` and `su` in a terminal is a PAM module that is new
+  in v2.1.0 (in development on `active-development`, `shared/pam/`). It
+  works with the VFS5011 daemon only for now, and is untested on hardware.
+  The earlier Accessibility-based approach for `sudo` prompts was removed.
 - Ad hoc code signing is used for the daemon binary and its
   Accessibility grant, both regenerated on every deploy. There is no
   notarization or Developer ID signing.
