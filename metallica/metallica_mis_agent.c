@@ -54,6 +54,7 @@
 #include "metallica_mis_daemon.h"
 #include "metallica_mis_enroll.h"
 #include "hack-touchid-menubar-ipc.h"
+#include "hack-touchid-pam-server.h" /* v2.1.0: fingerprint for sudo/su through pam_hacktouchid.so */
 
 /* Passed in by scripts/build_metallica_agent.sh from VERSION.txt. */
 #ifndef HT_AGENT_VERSION
@@ -204,11 +205,23 @@ static atomic_int g_running = 1;
 /* Sleep / wake handling. The sensor loses power or re-enumerates over sleep, so a session opened
  * before it is dead afterwards. The power callback (main thread) only sets flags; the polling
  * thread, which owns the session, closes it and waits for the USB bus to settle before reopening. */
-#define WAKE_SETTLE_MS 2500
+#define WAKE_SETTLE_MS 2500      /* ceiling: after this the sensor is opened no matter what */
+#define WAKE_SETTLE_MIN_MS 1000  /* floor: never open earlier than this, even if the sensor is already on the bus */
 static atomic_bool g_sleeping = false;       /* between WillSleep and HasPoweredOn */
 static atomic_bool g_session_flush = false;  /* polling thread: drop the open session now */
 static atomic_bool g_session_held = false;   /* polling thread: a sensor session is open */
-static atomic_llong g_wake_settle_until = 0; /* monotonic ms: do not open the sensor before this */
+static atomic_llong g_wake_settle_until = 0; /* monotonic ms: open the sensor by this time at the latest */
+static atomic_llong g_wake_floor_until = 0;  /* monotonic ms: do not open the sensor before this */
+
+/* Background calibration. The calibration baseline must be captured with NO finger on the sensor: a
+ * baseline taken with a finger resting on it (an impatient touch while the lock screen opens the sensor)
+ * is kept for the life of the agent and makes every later touch fail, or read as a phantom press. So when
+ * the baseline is missing (agent start, or after a lockout) it is taken while the screen is unlocked and
+ * the user is away from the sensor, never on the unlock path. */
+#define PREWARM_AFTER_START_MS  4000   /* quiet time after the agent starts */
+#define PREWARM_AFTER_UNLOCK_MS 5000   /* quiet time after an unlock: the unlocking finger is lifted by then */
+#define PREWARM_RETRY_MS        300000 /* after a failed background calibration, try again no sooner than this */
+static atomic_llong g_prewarm_not_before_ms = 0; /* monotonic ms: no background calibration before this */
 
 /* Auth triggers, same as the VFS5011 daemon: the lock screen, or a
  * SecurityAgent / System Settings padlock with a secure text field. */
@@ -216,7 +229,11 @@ static atomic_llong g_wake_settle_until = 0; /* monotonic ms: do not open the se
 typedef enum {
     TRIGGER_NONE,
     TRIGGER_LOCK_SCREEN,
-    TRIGGER_PADLOCK
+    TRIGGER_PADLOCK,
+    /* A PAM request over the root-only socket (sudo, su, any terminal): the sensor's own
+     * match is reported back to the waiting module, nothing is typed, and the stored
+     * password is never read. */
+    TRIGGER_PAM
 } trigger_source_t;
 
 static atomic_int g_trigger_source = TRIGGER_NONE;
@@ -784,7 +801,16 @@ static void *load_password_thread_main(void *arg) {
 static void arm_polling_for_trigger(trigger_source_t source, pid_t target_pid,
                                      AXUIElementRef secure_field, const char *label);
 
+static void pam_episode_cleanup(void); /* defined with the other PAM hooks below */
+
 static void on_screen_locked(void) {
+    /* The lock screen outranks a running sudo/su request: end that one (the module falls
+     * back to the password) so the lock screen can arm. */
+    if (atomic_load(&g_trigger_source) == TRIGGER_PAM) {
+        htid_pam_report(HTID_PAM_RESULT_FAIL);
+        pam_episode_cleanup();
+        atomic_store(&g_state, STATE_IDLE);
+    }
     int st0 = atomic_load(&g_state);
     if (st0 != STATE_IDLE && st0 != STATE_LOCK_ARMED) return; /* don't interrupt an episode */
     atomic_store(&g_lock_screen_since_ms, monotonic_ms());
@@ -798,6 +824,7 @@ static void on_screen_unlocked(void) {
     atomic_store(&g_trigger_source, TRIGGER_NONE);
     atomic_store(&g_lock_screen_since_ms, 0);
     atomic_store(&g_failed_swipes, 0);
+    atomic_store(&g_prewarm_not_before_ms, monotonic_ms() + PREWARM_AFTER_UNLOCK_MS);
     if (g_trigger_secure_field) { CFRelease(g_trigger_secure_field); g_trigger_secure_field = NULL; }
 
     /* Never keep the password resident while idle. */
@@ -849,6 +876,15 @@ static void arm_polling_for_trigger(trigger_source_t source, pid_t target_pid,
     printf("%s detected -> entering POLLING state, loading the stored password in background...\n", label);
     vfs5011_notify_swipe_requested();
 
+    if (source == TRIGGER_PAM) {
+        /* A PAM episode only needs a yes or no: the login password is never read for it. */
+        pthread_mutex_lock(&g_pw_lock);
+        g_cached_password_valid = 0;
+        pthread_mutex_unlock(&g_pw_lock);
+        atomic_store(&g_password_ready, true);
+        return;
+    }
+
     pthread_t loader_thread;
     if (pthread_create(&loader_thread, NULL, load_password_thread_main, NULL) != 0) {
         print_timestamp();
@@ -862,6 +898,41 @@ static void arm_polling_for_trigger(trigger_source_t source, pid_t target_pid,
     pthread_detach(loader_thread);
 }
 
+
+/* ------------------------------------------------------------------ *
+ * PAM episode (v2.1.0)
+ * ------------------------------------------------------------------ *
+ * hack-touchid-pam-server.h owns the socket and calls these two hooks from its own threads.
+ * begin() arms the same POLLING state the lock screen uses, tagged TRIGGER_PAM, the polling
+ * thread reports the sensor's verdict back with htid_pam_report(). Nothing here types. */
+static void pam_episode_cleanup(void) {
+    atomic_store(&g_trigger_source, TRIGGER_NONE);
+    pthread_mutex_lock(&g_pw_lock);
+    memset(g_cached_password, 0, sizeof(g_cached_password));
+    g_cached_password_valid = 0;
+    pthread_mutex_unlock(&g_pw_lock);
+    atomic_store(&g_password_ready, false);
+}
+
+static int pam_begin(void) {
+    int st = atomic_load(&g_state);
+    if (st != STATE_IDLE && st != STATE_LOCK_ARMED) return 1; /* lock screen or padlock owns the sensor */
+    if (screen_is_locked_now()) return 1;
+    if (!vfs5011_scanning_is_enabled() || yield_is_active() || !metallica_sensor_is_present()) return 1;
+    arm_polling_for_trigger(TRIGGER_PAM, 0, NULL, "PAM request (sudo/su)");
+    return atomic_load(&g_state) == STATE_POLLING ? 0 : 1;
+}
+
+static void pam_cancel(void) {
+    if (atomic_load(&g_trigger_source) != TRIGGER_PAM) return; /* already finished by itself */
+    if (atomic_load(&g_state) == STATE_POLLING) {
+        print_timestamp();
+        printf("PAM request ended without a match (timeout or the terminal gave up) -> IDLE.\n");
+        settle_to_idle(); /* the state change also stops the sensor's wait for a finger */
+        vfs5011_notify_swipe_cancelled();
+    }
+    pam_episode_cleanup();
+}
 
 /* Process names that legitimately ask for the macOS LOGIN password via
  * a secure field -- as opposed to some arbitrary app's own unrelated
@@ -1116,6 +1187,10 @@ static void notification_callback(CFNotificationCenterRef center,
 static void abandon_episode(const char *why) {
     print_timestamp();
     printf("%s\n", why);
+    if (atomic_load(&g_trigger_source) == TRIGGER_PAM) {
+        htid_pam_report(HTID_PAM_RESULT_FAIL); /* the module falls back to the password */
+        pam_episode_cleanup();
+    }
     atomic_store(&g_trigger_source, TRIGGER_NONE);
     atomic_store(&g_failed_swipes, 0);
     if (g_trigger_secure_field) { CFRelease(g_trigger_secure_field); g_trigger_secure_field = NULL; }
@@ -1125,6 +1200,18 @@ static void abandon_episode(const char *why) {
 
 /* The sensor said MATCH. Same safety checks and typing as the VFS5011 daemon. */
 static void handle_match(void) {
+    if (atomic_load(&g_trigger_source) == TRIGGER_PAM) {
+        /* PAM episode: tell the waiting module, type nothing. */
+        print_timestamp();
+        printf("MATCH -- PAM request approved.\n");
+        play_success_sound();
+        vfs5011_episode_matched();
+        vfs5011_notify_swipe_success();
+        htid_pam_report(HTID_PAM_RESULT_OK);
+        pam_episode_cleanup();
+        settle_to_idle();
+        return;
+    }
     /* The password loads in parallel with the touch: wait for it (bounded). */
     for (int i = 0; i < 200 && !atomic_load(&g_password_ready) && atomic_load(&g_state) == STATE_POLLING; i++)
         usleep(50000);
@@ -1214,9 +1301,19 @@ static void handle_match(void) {
 static void handle_no_match(void) {
     play_failure_sound();
     int fails = atomic_fetch_add(&g_failed_swipes, 1) + 1;
+    bool fail_is_pam = (atomic_load(&g_trigger_source) == TRIGGER_PAM);
     if (fails >= MAX_FAILED_TOUCHES) {
         print_timestamp();
         printf("Touch failed %d times in a row -> giving up, use the password.\n", fails);
+        /* A bad calibration baseline (taken with a finger on the sensor or too soon after wake) is kept
+         * for the life of the agent, so recalibrate on the next session open. */
+        metallica_mis_agent_invalidate_calibration();
+        print_timestamp();
+        printf("Calibration will be redone on the next sensor session.\n");
+        if (fail_is_pam) {
+            htid_pam_report(HTID_PAM_RESULT_FAIL); /* the module falls back to the password */
+            pam_episode_cleanup();
+        }
         if (g_trigger_secure_field) { CFRelease(g_trigger_secure_field); g_trigger_secure_field = NULL; }
         atomic_store(&g_trigger_source, TRIGGER_NONE);
         atomic_store(&g_failed_swipes, 0);
@@ -1227,6 +1324,37 @@ static void handle_no_match(void) {
         printf("Touch not recognised (%d of %d).\n", fails, MAX_FAILED_TOUCHES);
         vfs5011_notify_swipe_failed();
     }
+}
+
+/* True once the sensor may be opened after a wake. Normally that is when the
+ * full settle time (WAKE_SETTLE_MS) has passed, exactly as before. If the
+ * sensor is already back on the USB bus, the wait ends early, but never before
+ * WAKE_SETTLE_MIN_MS. If it does not come back, nothing changes: the full wait
+ * applies. An early open that fails goes through the normal retry path. Outside
+ * a wake both timestamps are in the past, so this returns true right away
+ * without touching USB. */
+static bool wake_settled(void) {
+    long long now = monotonic_ms();
+    if (now >= atomic_load(&g_wake_settle_until)) return true;
+    if (now < atomic_load(&g_wake_floor_until)) return false;
+    if (!metallica_mis_sensor_is_present()) return false;
+    long long since_wake = now - (atomic_load(&g_wake_settle_until) - WAKE_SETTLE_MS);
+    atomic_store(&g_wake_settle_until, now);
+    print_timestamp();
+    printf("Sensor is back on the USB bus %lld ms after wake, opening a session without waiting out the full settle time.\n",
+           since_wake);
+    return true;
+}
+
+/* True when the calibration baseline is missing and it is a safe moment to take it: idle, screen unlocked
+ * for a while, no sleep or wake in progress, nobody else holding the sensor, sensor on the USB bus. */
+static bool prewarm_allowed(void) {
+    if (metallica_mis_agent_is_calibrated()) return false;
+    if (monotonic_ms() < atomic_load(&g_prewarm_not_before_ms)) return false;
+    if (yield_is_active() || atomic_load(&g_sleeping) || !atomic_load(&g_running)) return false;
+    if (screen_is_locked_now()) return false;
+    if (!wake_settled()) return false;
+    return metallica_mis_sensor_is_present();
 }
 
 static void *polling_thread_main(void *arg) {
@@ -1252,12 +1380,28 @@ static void *polling_thread_main(void *arg) {
 
         int st = atomic_load(&g_state);
         bool want_session = (st == STATE_POLLING || st == STATE_LOCK_ARMED) && !yield_is_active()
-                            && !atomic_load(&g_sleeping) && monotonic_ms() >= atomic_load(&g_wake_settle_until);
+                            && !atomic_load(&g_sleeping) && wake_settled();
         if (!want_session) {
             if (session_open) { metallica_mis_agent_close(); session_open = false; atomic_store(&g_session_held, false); }
             open_failures = 0;
             error_streak = 0;
             lock_retries = 0;
+            if (st == STATE_IDLE && prewarm_allowed()) {
+                /* Take the missing calibration now, with the screen unlocked, so the lock screen never has to. */
+                atomic_store(&g_session_held, true);
+                int prc = metallica_mis_agent_open();
+                if (prc == 0) {
+                    metallica_mis_agent_close();
+                    print_timestamp();
+                    printf("Sensor calibrated in the background, the lock screen will open without calibrating.\n");
+                } else {
+                    atomic_store(&g_prewarm_not_before_ms, monotonic_ms() + PREWARM_RETRY_MS);
+                    print_timestamp();
+                    printf("Background calibration did not finish, the lock screen will calibrate instead.\n");
+                }
+                atomic_store(&g_session_held, false);
+                continue;
+            }
             usleep(200000);
             continue;
         }
@@ -1379,10 +1523,15 @@ static void power_callback(void *refcon, io_service_t service, natural_t msg, vo
         break;
     case kIOMessageSystemHasPoweredOn:
         atomic_store(&g_session_flush, true);
-        atomic_store(&g_wake_settle_until, monotonic_ms() + WAKE_SETTLE_MS);
+        {
+            long long woke_at = monotonic_ms();
+            atomic_store(&g_wake_floor_until, woke_at + WAKE_SETTLE_MIN_MS);
+            atomic_store(&g_wake_settle_until, woke_at + WAKE_SETTLE_MS);
+        }
         atomic_store(&g_sleeping, false);
         print_timestamp();
-        printf("System woke up -> waiting %d ms for the sensor to come back before opening a session.\n", WAKE_SETTLE_MS);
+        printf("System woke up -> waiting %d to %d ms for the sensor to come back before opening a session.\n",
+               WAKE_SETTLE_MIN_MS, WAKE_SETTLE_MS);
         break;
     default:
         break;
@@ -1558,6 +1707,7 @@ int main(int argc, char **argv) {
     }
 
     pthread_t poll_thread;
+    atomic_store(&g_prewarm_not_before_ms, monotonic_ms() + PREWARM_AFTER_START_MS);
     if (pthread_create(&poll_thread, NULL, polling_thread_main, NULL) != 0) {
         fprintf(stderr, "Failed to start polling thread: %s\n", strerror(errno));
         return 1;
@@ -1590,6 +1740,13 @@ int main(int argc, char **argv) {
     vfs5011_set_lockswipe_handler(on_lockswipe_setting_changed);
     vfs5011_set_yield_handler(on_yield_request);
     vfs5011_menubar_ipc_init();
+    {
+        static const htid_pam_hooks_t pam_hooks = { pam_begin, pam_cancel };
+        if (htid_pam_server_start(&pam_hooks) == 0)
+            printf("PAM socket ready (%s), sudo/su fingerprint available to enabled users.\n", HTID_PAM_SOCKET_PATH);
+        else
+            printf("PAM socket could not be started (%s), sudo/su fingerprint unavailable.\n", strerror(errno));
+    }
     touch_lock_publish(true);
     lockswipe_try_arm(); /* restores Touch to Lock after an agent restart */
 

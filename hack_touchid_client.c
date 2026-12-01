@@ -470,6 +470,11 @@ static int is_upek_sensor(const hack_touchid_sensor_t *s) {
     return s && s->vid == UPEK_VID && s->pid == UPEK_PID;
 }
 
+/* ELAN is capture-test-only; never send the VFS5011 init sequence to it. */
+static int is_elan_sensor(const hack_touchid_sensor_t *s) {
+    return s && s->vid == 0x04f3 && s->pid == 0x0c6e;
+}
+
 /* Image width varies by sensor; height is always however many rows
  * that sensor's capture produced this swipe. vfs5011_extract_template()
  * (despite its name) is genuinely sensor-generic -- any width*height
@@ -492,6 +497,11 @@ static int current_sensor_image_width(void) {
  * through Enroll/Verify. VFS5011 remains the default/fallback so
  * existing behavior for that sensor is completely unchanged. */
 static unsigned char *capture_fingerprint_image(libusb_device_handle *handle, int *out_height) {
+    if (is_elan_sensor(g_detected_sensor)) {
+        *out_height = 0;
+        fprintf(stderr, "ELAN uses the dedicated capture-only test [E].\n");
+        return NULL;
+    }
     if (is_upek_sensor(g_detected_sensor)) {
         return upek_capture_fingerprint_image(handle, out_height);
     }
@@ -499,6 +509,7 @@ static unsigned char *capture_fingerprint_image(libusb_device_handle *handle, in
 }
 
 static int open_device(void) {
+    if (is_elan_sensor(g_detected_sensor)) return -1;
     if (libusb_init(&g_ctx) < 0) return -1;
     libusb_set_option(g_ctx, LIBUSB_OPTION_LOG_LEVEL, LIBUSB_LOG_LEVEL_NONE);
 
@@ -1268,6 +1279,10 @@ static void ui_section(const char *title) {
 
 /* One status line: state 1 = good (green dot), 0 = needs attention (yellow),
  * -1 = unknown (dim). The note is dim text after the value. */
+/* Fingerprint for sudo/su (defined with the Settings code further down). */
+static bool pam_installed(void);
+static bool pam_switched_on(void);
+
 static void ui_status_row(int state, const char *label, const char *value, const char *note) {
     const char *col = state > 0 ? VFSC_GREEN : (state == 0 ? VFSC_YELLOW : VFSC_DIM);
     printf(" %s%s%s %s%-15s%s%s%s%s", col, state > 0 ? UI_ON : UI_OFF, VFSC_RESET,
@@ -2005,6 +2020,10 @@ static void print_menu(void) {
     ui_status_row(deployed ? 1 : 0, "Service", deployed ? "Deployed" : "Not deployed", NULL);
     ui_status_row(volume_ready ? 1 : 0, "Volume", volume_ready ? "Configured" : "Not set up", NULL);
     ui_status_row(accessibility_ready ? 1 : 0, "Accessibility", accessibility_ready ? "Granted" : "Not detected", NULL);
+    if (!pam_installed())
+        ui_status_row(0, "Sudo", "Fingerprint not set up", "Settings [P]");
+    else
+        ui_status_row(pam_switched_on() ? 1 : -1, "Sudo", pam_switched_on() ? "Fingerprint ON" : "Fingerprint OFF", NULL);
 
     /* Not a live check either, same reasoning as Fingers below. */
     password_state_load();
@@ -2059,7 +2078,10 @@ static void print_menu(void) {
     if (is_upek_sensor(g_detected_sensor)) {
         tools[nt++] = (ui_item_t){ "U", "Test Capture", "experimental", false };
     }
-    if (g_detected_sensor && !is_metallica_mis_sensor(g_detected_sensor)) {
+    if (is_elan_sensor(g_detected_sensor)) {
+        tools[nt++] = (ui_item_t){ "E", "Test Capture", "ELAN, experimental", false };
+    }
+    if (g_detected_sensor && !is_metallica_mis_sensor(g_detected_sensor) && !is_elan_sensor(g_detected_sensor)) {
         tools[nt++] = (ui_item_t){ "C", "View Fingerprint", NULL, false };
         tools[nt++] = (ui_item_t){ "T", "Sensor Test", NULL, false };
     }
@@ -2127,6 +2149,7 @@ static void print_usage(void) {
     printf("                      (experimental, tester tool, run with --debug)\n");
     printf("  --verify-test       Metallica MIS: calibrate, touch once, match against a print saved by\n");
     printf("                      --enroll-test and exit (experimental, run with --debug)\n");
+    printf("  --capture-elan      ELAN 04f3:0c6e: capture statistics only, no auth setup or image save\n");
     printf("  --probe-7552        VFS7552 (138a:0092): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --fetch-fw-7552     VFS7552: download HP's SoftPaq, verify it and extract the firmware, then exit\n");
     printf("  --probe-egis        EGIS ETU905A80-E (1c7a:05a1): read-only USB probe and exit (tester tool, run with --debug)\n");
@@ -4101,6 +4124,31 @@ static void do_test_upek_capture(void) {
             width, height, tmpl.nrows, MIN_MINUTIAE, debug_path);
 }
 
+/* Separate process keeps the first ELAN port capture-only and avoids the
+ * client's generic open/reset and NBIS paths. argv is passed without a shell. */
+static int run_elan_capture_test(void) {
+    char path[PATH_MAX];
+    int n = snprintf(path, sizeof(path), "%s/elan_capture_test", g_exec_dir);
+    if (n < 0 || (size_t)n >= sizeof(path) || access(path, X_OK) != 0) {
+        vfsc_err("ELAN capture test is not built. Run ./prep_and_build.sh --sensor elan --no-pane\n");
+        return 1;
+    }
+    pid_t child = fork();
+    if (child < 0) { perror("ELAN capture fork"); return 1; }
+    if (child == 0) {
+        execl(path, path, "--frames", "400", (char *)NULL);
+        perror("ELAN capture exec");
+        _exit(127);
+    }
+    int status;
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno == EINTR) continue;
+        perror("ELAN capture wait"); return 1;
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 1;
+}
+
 /* [C] View Fingerprint -- captures one swipe and saves it as a
  * viewable .pgm image, purely for visual inspection. Deliberately
  * lighter-weight than do_enroll()/do_verify(): no minutiae
@@ -5428,6 +5476,136 @@ static void do_settings_toggle_live_update(void) {
     }
 }
 
+/* ------------------------------------------------------------------ *
+ * Fingerprint for sudo and su (PAM module, v2.1.0)
+ * ------------------------------------------------------------------ *
+ * shared/pam/ holds a PAM module (pam_hacktouchid.so) that asks the root
+ * fingerprint daemon over a root-only socket. It is installed by
+ * hack-touchid-pam-install.sh (module in /usr/local/lib/pam, the user in
+ * pam_users.conf, one line in /etc/pam.d/sudo_local). The on/off switch is a
+ * flag file the daemon's PAM socket reads on every request, the same file the
+ * System Settings pane toggles through the daemon: present = OFF, absent = ON.
+ * Deploy installs it automatically when it is missing. */
+#define PAM_MODULE_PATH        "/usr/local/lib/pam/pam_hacktouchid.so"
+#define PAM_DISABLED_FLAG_PATH "/Library/Application Support/VFS5011/pam_disabled" /* keep in sync with VFS5011_PAM_DISABLED_FLAG_PATH */
+#define PAM_INSTALL_SCRIPT     "shared/pam/hack-touchid-pam-install.sh"
+
+static void print_settings_group(const char *title); /* defined with the Settings menu below */
+
+static bool pam_installed(void) { return access(PAM_MODULE_PATH, F_OK) == 0; }
+static bool pam_switched_on(void) { return access(PAM_DISABLED_FLAG_PATH, F_OK) != 0; }
+
+static const char *pam_state_label(void) {
+    if (!pam_installed()) return "not installed";
+    return pam_switched_on() ? "ON" : "OFF";
+}
+
+/* Runs the install script (the client is root already) with one action, captured.
+ * The script's own output is only shown when it fails. Returns true on exit status 0. */
+static bool pam_run_script(const char *action) {
+    const char *sudo_user = getenv("SUDO_USER");
+    if (strcmp(action, "install") == 0 && (!sudo_user || !*sudo_user || strcmp(sudo_user, "root") == 0)) {
+        vfsc_err("Run the client with sudo from your own account (not as root) so the fingerprint is enabled for you.\n\n");
+        return false;
+    }
+    char cmd[PATH_MAX + 64];
+    snprintf(cmd, sizeof(cmd), "bash \"%s\" %s 2>&1", ht_script(PAM_INSTALL_SCRIPT), action);
+    FILE *fp = popen(cmd, "r");
+    char captured[4096] = {0};
+    if (fp) {
+        char line[512];
+        while (fgets(line, sizeof(line), fp))
+            strncat(captured, line, sizeof(captured) - strlen(captured) - 1);
+    }
+    int status = fp ? pclose(fp) : -1;
+    if (status != 0) {
+        printf("\n%s\n", captured);
+        vfsc_err("Fingerprint for sudo and su: '%s' failed (exit status %d), see the output above.\n\n", action, status);
+        return false;
+    }
+    return true;
+}
+
+/* Turns the fingerprint for sudo/su on or off without touching /etc/pam.d. */
+static bool pam_set_switch(bool on) {
+    if (on) {
+        if (unlink(PAM_DISABLED_FLAG_PATH) != 0 && errno != ENOENT) {
+            vfsc_err("Failed to remove %s: %s\n\n", PAM_DISABLED_FLAG_PATH, strerror(errno));
+            return false;
+        }
+        return true;
+    }
+    system("mkdir -p \"/Library/Application Support/VFS5011\"");
+    FILE *f = fopen(PAM_DISABLED_FLAG_PATH, "w");
+    if (!f) {
+        vfsc_err("Failed to write %s: %s\n\n", PAM_DISABLED_FLAG_PATH, strerror(errno));
+        return false;
+    }
+    fprintf(f, "disabled at %ld\n", (long)time(NULL));
+    fclose(f);
+    chmod(PAM_DISABLED_FLAG_PATH, 0644); /* the System Settings pane reads it */
+    return true;
+}
+
+/* Deploy calls this: installs the module when it is missing. Never fails Deploy. */
+static void pam_ensure_installed(void) {
+    if (pam_installed()) return;
+    printf("%sSetting up fingerprint for sudo and su...%s\n", VFSC_DIM, VFSC_RESET);
+    if (pam_run_script("install")) {
+        vfsc_ok("Fingerprint for sudo and su is ON. Try it in a new terminal: sudo -k && sudo true\n\n");
+    } else {
+        vfsc_warn("Fingerprint for sudo and su was not set up. Deploy itself succeeded; retry with Settings [P].\n\n");
+    }
+}
+
+static void do_settings_pam(void) {
+    char line[64];
+    for (;;) {
+        print_banner();
+        printf("\n");
+        print_settings_group("FINGERPRINT FOR SUDO AND SU");
+        printf(" Status: %s%s%s\n", VFSC_BOLD, pam_state_label(), VFSC_RESET);
+        printf(" Swipe or touch instead of typing the password in sudo, su and any terminal.\n");
+        printf(" The password always still works (wrong finger, timeout, SSH, scripts).\n\n");
+        printf(" %s[1]%s %s\n", VFSC_BOLD, VFSC_RESET, pam_installed() ? "Reinstall the module" : "Install");
+        if (pam_installed())
+            printf(" %s[2]%s Turn %s\n", VFSC_BOLD, VFSC_RESET, pam_switched_on() ? "OFF" : "ON");
+        if (pam_installed())
+            printf(" %s[3]%s Uninstall\n", VFSC_BOLD, VFSC_RESET);
+        printf("\n %s[B]%s Back\n ", VFSC_BOLD, VFSC_RESET);
+        ui_hrule(UI_WIDTH - 2, VFSC_DIM);
+        printf("\n\n");
+        ui_prompt("Sudo fingerprint");
+
+        if (!fgets(line, sizeof(line), stdin)) { printf("\n"); return; }
+        size_t len = strlen(line);
+        while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r' || line[len-1] == ' ')) line[--len] = '\0';
+        if (len == 0) continue;
+        printf("\n");
+
+        switch (line[0]) {
+            case '1':
+                if (pam_run_script("install"))
+                    vfsc_ok("Installed. Try it in a new terminal: sudo -k && sudo true\n\n");
+                break;
+            case '2':
+                if (!pam_installed()) { vfsc_err("Install it first with [1].\n\n"); break; }
+                if (pam_set_switch(!pam_switched_on()))
+                    vfsc_ok("Fingerprint for sudo and su is now %s.\n\n", pam_switched_on() ? "ON" : "OFF");
+                break;
+            case '3':
+                if (!pam_installed()) { vfsc_err("It is not installed.\n\n"); break; }
+                if (pam_run_script("uninstall")) {
+                    unlink(PAM_DISABLED_FLAG_PATH);
+                    vfsc_ok("Removed. sudo asks for the password only.\n\n");
+                }
+                break;
+            case 'B': case 'b': return;
+            default: vfsc_err("Unrecognized option '%s'. Choose 1-3 or B.\n\n", line);
+        }
+    }
+}
+
 /* Defined further down in the updater section. */
 static void do_settings_recent_commits(void);
 static void do_settings_switch_branch(void);
@@ -5627,6 +5805,10 @@ static void print_settings_menu(void) {
     printf(" %s[L]%s Swipe to Lock Sensitivity (current: %d rows)\n", VFSC_BOLD, VFSC_RESET, read_lockswipe_min_height());
     printf("\n");
 
+    print_settings_group("SUDO & TERMINAL");
+    printf(" %s[P]%s Fingerprint for sudo and su (current: %s)\n", VFSC_BOLD, VFSC_RESET, pam_state_label());
+    printf("\n");
+
     if (is_vfs5011_sensor()) {
         print_settings_group("SENSOR LED");
         printf(" %s[LED]%s Sensor LED Settings (brightness: %d%%, red on wrong finger: %s)\n", VFSC_BOLD, VFSC_RESET,
@@ -5699,9 +5881,10 @@ static void do_settings_menu(void) {
             case '9': do_settings_setup_fpov(); break;
             case 'U': case 'u': do_settings_toggle_live_update(); break;
             case 'L': case 'l': do_settings_lockswipe_sensitivity(); break;
+            case 'P': case 'p': do_settings_pam(); break;
             case 'B': case 'b': return;
             default:
-                vfsc_err("Unrecognized option '%s'. Choose 1-9, L, U, CU, CM, LED or B.\n\n", line);
+                vfsc_err("Unrecognized option '%s'. Choose 1-9, L, P, U, CU, CM, LED or B.\n\n", line);
         }
     }
 }
@@ -5999,6 +6182,27 @@ static void ensure_pane_installed(void) {
     (void)do_install_pane();
 }
 
+/* Optional: offer the System Settings preference pane. Only when a person is at a terminal (not
+ * for the menu bar updater / headless runs, which set HTID_NO_PAUSE) and the pre-compiled bundle
+ * is present. Shared by do_deploy() and the progress bar Deploy. */
+static void offer_preference_pane(void) {
+    char pane_src[PATH_MAX];
+    if (getenv("HTID_NO_PAUSE") == NULL && isatty(STDIN_FILENO) &&
+        pane_bundle_path(pane_src, sizeof(pane_src))) {
+        printf("Hackintosh TouchID has a custom Preference pane for ease of access directly\n"
+               "built into System Settings. Would you like to install this package? [Y / N] ");
+        fflush(stdout);
+        char pane_answer[16] = {0};
+        if (fgets(pane_answer, sizeof(pane_answer), stdin) &&
+            (pane_answer[0] == 'y' || pane_answer[0] == 'Y')) {
+            printf("\n");
+            do_install_pane();
+        } else {
+            printf("Skipped. You can install it later with [I] in the main menu.\n\n");
+        }
+    }
+}
+
 /* Deploy installs/reinstalls hack-touchid-agent-install.sh, which handles
  * everything: rebuilding the daemon from source, copying it into
  * place, tearing down any prior registration, the scoped NOPASSWD
@@ -6140,26 +6344,10 @@ static bool do_deploy(void) {
         }
     }
 
-    /* Optional: offer the System Settings preference pane. Only when a person
-     * is at a terminal (not for the menu bar updater / headless runs) and the
-     * pre-compiled bundle is present. */
-    {
-        char pane_src[PATH_MAX];
-        if (getenv("HTID_NO_PAUSE") == NULL && isatty(STDIN_FILENO) &&
-            pane_bundle_path(pane_src, sizeof(pane_src))) {
-            printf("Hackintosh TouchID has a custom Preference pane for ease of access directly\n"
-                   "built into System Settings. Would you like to install this package? [Y / N] ");
-            fflush(stdout);
-            char pane_answer[16] = {0};
-            if (fgets(pane_answer, sizeof(pane_answer), stdin) &&
-                (pane_answer[0] == 'y' || pane_answer[0] == 'Y')) {
-                printf("\n");
-                do_install_pane();
-            } else {
-                printf("Skipped. You can install it later with [I] in the main menu.\n\n");
-            }
-        }
-    }
+    /* Fingerprint for sudo and su (v2.1.0): installed automatically, non-fatal. */
+    pam_ensure_installed();
+
+    offer_preference_pane();
 
     printf("Lock your screen and swipe an enrolled finger to test it.\n\n");
     return true;
@@ -7425,6 +7613,199 @@ static bool redeploy_daemon_with_new_client(void) {
         return false;
     }
     draw_progress_bar(100, UPDATE_DEPLOY_LABEL);
+    return true;
+}
+
+/* ------------------------------------------------------------------ *
+ * [3] Deploy with a progress bar
+ * ------------------------------------------------------------------ *
+ * The interactive Deploy used to print about a dozen lines. This runs the same deploy as a child
+ * (hack-touchid --deploy-agent, exactly what the updater runs), follows its output line by line,
+ * and shows it as the updater's single bar: what it is doing on the left, the bar, the percentage
+ * and a turning - \ | / on the right. The child's full output is kept in DEPLOY_BAR_LOG. A
+ * question the child asks (the login password has no newline) is passed through to the terminal
+ * and the bar comes back after the answer. Warnings in the output are listed under the finished
+ * bar. The classic line-by-line Deploy is still used when stdout is not a terminal, with --debug,
+ * on a first run (the template volume is set up with prompts), or with HTID_NO_BAR=1. */
+#define DEPLOY_BAR_LOG "/tmp/htid-deploy.log"
+#define DEPLOY_BAR_LABEL_W 38
+
+/* What the deploy is busy with after this line of output. Some lines (Building..., Registering...)
+ * are only printed once the install script has finished, so the label names the step that comes
+ * next, the one the spinner is turning for. NULL for a line that does not change it. */
+static const char *deploy_line_label(const char *line) {
+    static const struct { const char *needle; const char *label; } steps[] = {
+        { "detected: continue", "Checking the sensor" },
+        { "detected. continuing", "Preparing to deploy" },
+        { "Deploying Authentication Service", "Building and registering the service" },
+        { "Service deployed successfully", "Checking Accessibility permission" },
+        { "Accessibility permission", "Unlocking the template volume" },
+        { "Unlocking any cryptographic", "Checking the login password" },
+        { "Login password", "Installing the menu bar app" },
+        { "Menu bar app version", "Finishing up" },
+        { "Lock your screen", "Finishing up" },
+    };
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        if (strstr(line, steps[i].needle)) return steps[i].label;
+    }
+    return NULL;
+}
+
+static void deploy_bar_draw(int percent, const char *label) {
+    char padded[96];
+    snprintf(padded, sizeof(padded), "%-*s", DEPLOY_BAR_LABEL_W, label);
+    draw_progress_bar(percent, padded);
+}
+
+/* Leaves the finished bar on screen (unlike upbar_clear) and moves to the next line. */
+static void upbar_finish(void) {
+    pthread_mutex_lock(&g_upbar_lock);
+    if (g_upbar_on) {
+        upbar_render_locked();
+        printf("\n");
+        fflush(stdout);
+        g_upbar_on = false;
+    }
+    pthread_mutex_unlock(&g_upbar_lock);
+}
+
+/* Prints the warning messages found in the deploy log. A message is its first line plus the lines
+ * after it up to the next blank line. Returns how many were printed. */
+static int deploy_log_print_warnings(void) {
+    static const char *needles[] = { "NOT detected", "No login password", "Could not", "failed",
+                                     "skipped", "not found", "Warning" };
+    FILE *f = fopen(DEPLOY_BAR_LOG, "r");
+    if (!f) return 0;
+    char line[512];
+    int shown = 0;
+    bool in_msg = false;
+    while (fgets(line, sizeof(line), f)) {
+        bool blank = (line[0] == '\n' || line[0] == '\r' || line[0] == '\0');
+        if (in_msg) {
+            if (blank) { in_msg = false; continue; }
+            printf("%s  %s%s", VFSC_YELLOW, line, VFSC_RESET);
+            continue;
+        }
+        if (blank) continue;
+        for (size_t i = 0; i < sizeof(needles) / sizeof(needles[0]); i++) {
+            if (strstr(line, needles[i])) {
+                printf("%s  %s%s", VFSC_YELLOW, line, VFSC_RESET);
+                in_msg = true;
+                shown++;
+                break;
+            }
+        }
+    }
+    fclose(f);
+    return shown;
+}
+
+static bool deploy_bar_usable(void) {
+    return isatty(STDOUT_FILENO) && isatty(STDIN_FILENO) && g_detected_sensor &&
+           g_metallica_mis_debug < 1 && getenv("HTID_NO_BAR") == NULL && is_volume_configured();
+}
+
+static bool do_deploy_with_bar(void) {
+    char cmd[PATH_MAX + 96];
+    snprintf(cmd, sizeof(cmd), "HTID_NO_PAUSE=1 \"%s/hack-touchid\" --deploy-agent 2>&1", g_exec_dir);
+    char label[96];
+    snprintf(label, sizeof(label), "Starting the deploy");
+    int pct = 0;
+    deploy_bar_draw(pct, label);
+    fflush(stdout);
+    FILE *dp = popen(cmd, "r");
+    if (!dp) {
+        upbar_clear();
+        vfsc_err("Could not start the deploy. Run: sudo hack-touchid --deploy-agent\n\n");
+        return false;
+    }
+    FILE *lg = fopen(DEPLOY_BAR_LOG, "w");
+    int fd = fileno(dp);
+    char acc[1024];
+    size_t acc_len = 0;
+    bool raw = false, complete = false, building = false;
+
+    for (;;) {
+        fd_set rf;
+        FD_ZERO(&rf);
+        FD_SET(fd, &rf);
+        struct timeval tv = { 0, 700000 };
+        int sr = select(fd + 1, &rf, NULL, NULL, &tv);
+        if (sr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (sr == 0) {
+            if (acc_len > 0 && !raw) {
+                /* Output without a newline for a while is a prompt: show it. */
+                upbar_clear();
+                fwrite(acc, 1, acc_len, stdout);
+                fflush(stdout);
+                raw = true;
+                acc_len = 0;
+            } else if (building && !raw && pct < 38) {
+                /* The install script is silent while it builds: creep forward so the bar moves. */
+                pct++;
+                deploy_bar_draw(pct, label);
+            }
+            continue;
+        }
+        char chunk[512];
+        ssize_t n = read(fd, chunk, sizeof(chunk));
+        if (n <= 0) break;
+        if (lg) { fwrite(chunk, 1, (size_t)n, lg); fflush(lg); }
+
+        for (ssize_t i = 0; i < n; i++) {
+            char c = chunk[i];
+            if (raw) {
+                putchar(c);
+                if (c == '\n') {
+                    raw = false;
+                    fflush(stdout);
+                    deploy_bar_draw(pct, label);
+                }
+                continue;
+            }
+            if (c != '\n' && acc_len < sizeof(acc) - 1) {
+                if (c != '\r') acc[acc_len++] = c;
+                continue;
+            }
+            acc[acc_len] = '\0';
+            acc_len = 0;
+            int step = deploy_line_percent(acc);
+            const char *next = deploy_line_label(acc);
+            if (next) snprintf(label, sizeof(label), "%s", next);
+            if (strstr(acc, "Deploying Authentication Service")) building = true;
+            if (strstr(acc, "Service deployed successfully")) building = false;
+            if (strstr(acc, "(re)install complete")) complete = true;
+            if (step > pct) pct = step;
+            else if (step < 0 && pct < 95) pct++;
+            deploy_bar_draw(pct, label);
+        }
+        if (raw) fflush(stdout);
+    }
+    int rc = pclose(dp);
+    if (lg) fclose(lg);
+
+    if (rc != 0 || !complete) {
+        upbar_clear();
+        vfsc_err("Service deployment failed.\n");
+        printf("  Deploy output kept in %s, last lines:\n", DEPLOY_BAR_LOG);
+        char tail_cmd[128];
+        snprintf(tail_cmd, sizeof(tail_cmd), "tail -n 15 %s 2>/dev/null | sed 's/^/    /'", DEPLOY_BAR_LOG);
+        fflush(stdout);
+        system(tail_cmd);
+        printf("\n");
+        return false;
+    }
+
+    deploy_bar_draw(100, "Deploy complete");
+    upbar_finish();
+    int warned = deploy_log_print_warnings();
+    if (warned > 0) printf("%s  Full deploy output: %s%s\n", VFSC_DIM, DEPLOY_BAR_LOG, VFSC_RESET);
+    printf("\n");
+    offer_preference_pane();
+    printf("Lock your screen and swipe an enrolled finger to test it.\n\n");
     return true;
 }
 
@@ -8796,6 +9177,16 @@ static int run_egis_tools(void) {
 }
 
 int main(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--capture-elan") == 0) {
+            if (argc != 2) {
+                vfsc_err("--capture-elan must be used by itself.\n");
+                return 2;
+            }
+            init_exec_dir(argv[0]);
+            return run_elan_capture_test();
+        }
+    }
     /* Checked in its own pass, before anything else (including the
      * sudo re-exec below) -- seeing -h/--help should never require a
      * password prompt. */
@@ -8822,6 +9213,10 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--pane") == 0) g_force_pane_mode = true;
         if (strcmp(argv[i], "--deploy-agent") == 0) {
             g_deploy_agent_mode = true;
+            /* Into a pipe stdout is block buffered, so a parent following the output line by
+             * line (the Deploy progress bar, the updater) would only see it at the very end. No
+             * output has been written yet, so this is still allowed. */
+            setvbuf(stdout, NULL, _IOLBF, 0);
         }
         if (strcmp(argv[i], "--diag-pid") == 0) {
             g_diag_pid_mode = true;
@@ -9239,7 +9634,10 @@ int main(int argc, char **argv) {
         switch (cmd) {
             case '1': sensor_yield_begin(); do_enroll(); sensor_yield_end(); break;
             case '2': sensor_yield_begin(); do_verify(); sensor_yield_end(); break;
-            case '3': do_deploy(); break;
+            case '3':
+                if (deploy_bar_usable()) do_deploy_with_bar();
+                else do_deploy();
+                break;
             case 'P': case 'p':
                 if (is_metallica_mis_sensor(g_detected_sensor)) {
                     do_pair_metallica_mis();
@@ -9274,8 +9672,16 @@ int main(int argc, char **argv) {
                     ran_action = false;
                 }
                 break;
+            case 'E': case 'e':
+                if (is_elan_sensor(g_detected_sensor)) {
+                    (void)run_elan_capture_test();
+                } else {
+                    vfsc_warn("No ELAN sensor detected.\n");
+                    ran_action = false;
+                }
+                break;
             case 'C': case 'c':
-                if (g_detected_sensor && !is_metallica_mis_sensor(g_detected_sensor)) {
+                if (g_detected_sensor && !is_metallica_mis_sensor(g_detected_sensor) && !is_elan_sensor(g_detected_sensor)) {
                     sensor_yield_begin();
                     do_view_fingerprint();
                     sensor_yield_end();
@@ -9285,7 +9691,7 @@ int main(int argc, char **argv) {
                 }
                 break;
             case 'T': case 't':
-                if (g_detected_sensor && !is_metallica_mis_sensor(g_detected_sensor)) {
+                if (g_detected_sensor && !is_metallica_mis_sensor(g_detected_sensor) && !is_elan_sensor(g_detected_sensor)) {
                     sensor_yield_begin();
                     do_sensor_test();
                     sensor_yield_end();

@@ -24,17 +24,24 @@ private enum Notify {
     static let requestState = "\(prefix).request_state_announce"
     static let requestLockSwipeEnable = "\(prefix).request_lockswipe_enable"
     static let requestLockSwipeDisable = "\(prefix).request_lockswipe_disable"
+    static let requestPamEnable = "\(prefix).request_pam_enable"
+    static let requestPamDisable = "\(prefix).request_pam_disable"
     static let thresholdPrefix = "\(prefix).request_threshold_"
     static let scanningEnabled = "\(prefix).scanning_enabled"
     static let scanningDisabled = "\(prefix).scanning_disabled"
     static let lockSwipeEnabled = "\(prefix).lockswipe_enabled"
     static let lockSwipeDisabled = "\(prefix).lockswipe_disabled"
+    static let pamEnabled = "\(prefix).pam_enabled"
+    static let pamDisabled = "\(prefix).pam_disabled"
     static let thresholdChanged = "\(prefix).threshold_changed"
 }
 
 private enum Paths {
     static let scanningDisabledFlag = "/Library/Application Support/VFS5011/scanning_disabled"
     static let lockSwipeFlag = "/Library/Application Support/VFS5011/lockswipe_enabled"
+    /// Present means the fingerprint for sudo and su is OFF, absent means ON (the default).
+    static let pamDisabledFlag = "/Library/Application Support/VFS5011/pam_disabled"
+    static let pamModule = "/usr/local/lib/pam/pam_hacktouchid.so"
     static let thresholdConf = "/usr/local/libexec/hack-touchid/match_threshold.conf"
     static let clientLink = "/usr/local/bin/hack-touchid"
 }
@@ -264,6 +271,8 @@ class HackTouchIDPane: NSPreferencePane {
     private let thresholdHint = label("", secondary: true)
     private let lockSwipeSwitch = NSSwitch()
     private let lockSwipeHint = label("", secondary: true)
+    private let pamSwitch = NSSwitch()
+    private let pamHint = label("", secondary: true)
     private var tahoeBox: NSView?
     private var generalPage: NSView?
     private var aboutPage: NSView?
@@ -312,6 +321,7 @@ class HackTouchIDPane: NSPreferencePane {
 
     // Tabs actually offered in the segmented control (Sensor only when needed)
     private var tabPages: [NSView?] = []
+    private var pageStack: NSStackView?
     private var updatesTabIndex = -1
 
     private var refreshTimer: Timer?
@@ -376,6 +386,7 @@ class HackTouchIDPane: NSPreferencePane {
         page.spacing = 16
         page.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
         page.translatesAutoresizingMaskIntoConstraints = false
+        pageStack = page
         root.addSubview(page)
         NSLayoutConstraint.activate([
             page.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -421,12 +432,31 @@ class HackTouchIDPane: NSPreferencePane {
 
         self.mainView = root
         mainViewDidLoad()
+        scheduleContentHeightUpdate()
         return root
+    }
+
+    /// The pane's view has a fixed frame height, and System Settings only scrolls as far as that
+    /// height, so rows past it were cut off (the last row of the General tab after the sudo/su
+    /// row was added). Size the view to the content instead, never smaller than the default.
+    private func scheduleContentHeightUpdate() {
+        DispatchQueue.main.async { [weak self] in self?.updateContentHeight() }
+    }
+
+    private func updateContentHeight() {
+        guard let page = pageStack else { return }
+        page.layoutSubtreeIfNeeded()
+        let wanted = max(640, page.fittingSize.height + 8)
+        let current = mainView.frame.size
+        if abs(current.height - wanted) > 0.5 {
+            mainView.setFrameSize(NSSize(width: current.width, height: wanted))
+        }
     }
 
     @objc private func pageChanged(_ sender: NSSegmentedControl) {
         for (i, p) in tabPages.enumerated() { p?.isHidden = i != sender.selectedSegment }
         if sender.selectedSegment == updatesTabIndex && !updatesChecked { checkForUpdates() }
+        scheduleContentHeightUpdate()
     }
 
     override func mainViewDidLoad() {
@@ -438,7 +468,8 @@ class HackTouchIDPane: NSPreferencePane {
         // even if the menu bar app is not running.
         let center = DistributedNotificationCenter.default()
         let names = [Notify.scanningEnabled, Notify.scanningDisabled,
-                     Notify.lockSwipeEnabled, Notify.lockSwipeDisabled, Notify.thresholdChanged]
+                     Notify.lockSwipeEnabled, Notify.lockSwipeDisabled,
+                     Notify.pamEnabled, Notify.pamDisabled, Notify.thresholdChanged]
         for n in names {
             let token = center.addObserver(forName: NSNotification.Name(n), object: nil, queue: .main) { [weak self] _ in
                 self?.refreshAll()
@@ -602,6 +633,12 @@ class HackTouchIDPane: NSPreferencePane {
             settingRow("Notifications", control: openNotif),
         ])
 
+        pamSwitch.target = self
+        pamSwitch.action = #selector(pamChanged)
+        let pamGroup = group(nil, rows: [
+            settingRow("Fingerprint for sudo and su", subtitle: pamHint, control: pamSwitch),
+        ])
+
         lockSwipeSwitch.target = self
         lockSwipeSwitch.action = #selector(lockSwipeChanged)
         let touchLock = touchLockAvailable()
@@ -611,7 +648,7 @@ class HackTouchIDPane: NSPreferencePane {
         tahoeGroup.isHidden = macOSMajor() < 26 && !touchLock
         tahoeBox = tahoeGroup
 
-        for g in [authGroup, statusGroup, thresholdGroup, actionsGroup, tahoeGroup] {
+        for g in [authGroup, statusGroup, thresholdGroup, pamGroup, actionsGroup, tahoeGroup] {
             page.addArrangedSubview(g)
             fillWidth(g, of: page)
         }
@@ -1280,12 +1317,25 @@ class HackTouchIDPane: NSPreferencePane {
         if let idx = thresholdChoices.firstIndex(of: current) { thresholdPopup.selectItem(at: idx) }
         thresholdHint.stringValue = "Lower accepts more swipes, higher is stricter. Default \(thresholdDefault)."
 
+        // Fingerprint for sudo and su
+        let pamInstalled = fileExists(Paths.pamModule)
+        pamSwitch.isEnabled = pamInstalled
+        pamSwitch.state = (pamInstalled && !fileExists(Paths.pamDisabledFlag)) ? .on : .off
+        if !pamInstalled {
+            pamHint.stringValue = "Not installed. Run Deploy in the client."
+        } else if pamSwitch.state == .on {
+            pamHint.stringValue = "On. Use your fingerprint in sudo and su."
+        } else {
+            pamHint.stringValue = "Off. sudo and su ask for your password."
+        }
+
         // Tahoe section
         tahoeBox?.isHidden = macOSMajor() < 26 && !touchLockAvailable()
         lockSwipeSwitch.state = fileExists(Paths.lockSwipeFlag) ? .on : .off
         lockSwipeHint.stringValue = touchLockAvailable()
             ? "Touch the sensor with an enrolled finger to lock the screen (Control-Command-Q). Lift your finger right after unlocking."
             : "Arm the sensor and lock the screen with a swipe (Control-Command-Q)."
+        scheduleContentHeightUpdate()
     }
 
     private func currentThreshold() -> Int {
@@ -1318,6 +1368,10 @@ class HackTouchIDPane: NSPreferencePane {
     @objc private func thresholdChanged() {
         guard let title = thresholdPopup.titleOfSelectedItem, let v = Int(title) else { return }
         postRequest(Notify.thresholdPrefix + String(v))
+    }
+
+    @objc private func pamChanged() {
+        postRequest(pamSwitch.state == .on ? Notify.requestPamEnable : Notify.requestPamDisable)
     }
 
     @objc private func lockSwipeChanged() {
