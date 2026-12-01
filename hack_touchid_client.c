@@ -2177,7 +2177,7 @@ static void print_usage(void) {
     printf("  --probe-7552        VFS7552 (138a:0092): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --fetch-fw-7552     VFS7552: download HP's SoftPaq, verify it and extract the firmware, then exit\n");
     printf("  --probe-egis        EGIS ETU905A80-E (1c7a:05a1): read-only USB probe and exit (tester tool, run with --debug)\n");
-    printf("  --probe-0c4c        ELAN WBF (04f3:0c4c): read-only USB probe and exit (tester tool, run with --debug)\n");
+    printf("  --probe-0c4c        ELAN WBF (04f3:0c4c, 04f3:0c00): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --cli               Skip the preference pane question and start the CLI client\n");
     printf("  --pane              Open the installed preference pane instead of the CLI client\n");
     printf("  --list-fingers      Print the enrolled prints as JSON and exit (used by the Settings pane)\n");
