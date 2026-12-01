@@ -264,6 +264,23 @@ static const hack_touchid_sensor_t HACK_TOUCHID_SENSORS[] = {
         .install_script_name  = "elanmoc2/elanmoc2_agent_install.sh",
         .backend_available    = 0,
     },
+    {
+        /* ELAN WBF / ELAN:ARM-M4, 04f3:0c00 (GitHub issue #26, reporter has
+         * an HP 348 G7). Same match-on-chip family as 04f3:0c4c: libfprint
+         * lists both IDs under its elanmoc2 driver, so it shares this
+         * family's probe. Nov 2026: only the read-only probe exists
+         * (hack-touchid --probe-0c4c, see elanmoc2/); backend_available
+         * stays 0 until real hardware has confirmed enroll and verify. */
+        .family              = "elanmoc2",
+        .deps_build          = HT_DEP_LIBUSB,
+        .deps_runtime        = HT_DEP_LIBUSB,
+        .display_name        = "ELAN WBF",
+        .vid                  = 0x04f3,
+        .pid                  = 0x0c00,
+        .daemon_binary_name   = "elanmoc2_daemon",
+        .install_script_name  = "elanmoc2/elanmoc2_agent_install.sh",
+        .backend_available    = 0,
+    },
 };
 
 #define HACK_TOUCHID_SENSOR_COUNT \
