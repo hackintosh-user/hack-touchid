@@ -846,6 +846,9 @@ static bool g_probe_egis_mode = false;
  * enrolled finger count), nothing is written to the sensor. Survives the
  * sudo re-exec. */
 static bool g_probe_0c4c_mode = false;
+/* --probe-0c4c-fingers: the same probe plus the read-only finger info step
+ * (stored user ID of each enrolled slot). Implies g_probe_0c4c_mode. */
+static bool g_probe_0c4c_fingers = false;
 
 /* Set by argv parsing in main() when "--check-updates" is passed.
  * Same headless-dispatch pattern as g_diag_pid_mode/g_deploy_agent_mode
@@ -2178,6 +2181,7 @@ static void print_usage(void) {
     printf("  --fetch-fw-7552     VFS7552: download HP's SoftPaq, verify it and extract the firmware, then exit\n");
     printf("  --probe-egis        EGIS ETU905A80-E (1c7a:05a1): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --probe-0c4c        ELAN WBF (04f3:0c4c, 04f3:0c00): read-only USB probe and exit (tester tool, run with --debug)\n");
+    printf("  --probe-0c4c-fingers  Same probe, plus the stored user ID of each enrolled finger (read-only)\n");
     printf("  --cli               Skip the preference pane question and start the CLI client\n");
     printf("  --pane              Open the installed preference pane instead of the CLI client\n");
     printf("  --list-fingers      Print the enrolled prints as JSON and exit (used by the Settings pane)\n");
@@ -9212,7 +9216,7 @@ static int run_egis_tools(void) {
  * to rebuild. */
 static int run_elanmoc2_tools(void) {
 #ifdef HT_WITH_ELANMOC2
-    return elanmoc2_probe_run(g_metallica_mis_debug);
+    return elanmoc2_probe_run(g_metallica_mis_debug, g_probe_0c4c_fingers ? 1 : 0);
 #else
     vfsc_warn("This build has no ELAN WBF support (it was built for a different sensor).\n");
     vfsc_warn("Rebuild with:\n");
@@ -9322,6 +9326,11 @@ int main(int argc, char **argv) {
             g_probe_0c4c_mode = true;
             g_verbose_boot = false;
         }
+        if (strcmp(argv[i], "--probe-0c4c-fingers") == 0) {
+            g_probe_0c4c_mode = true;
+            g_probe_0c4c_fingers = true;
+            g_verbose_boot = false;
+        }
         if (strcmp(argv[i], "--fpbootd-daemon") == 0) {
             g_fpbootd_daemon_mode = true;
         }
@@ -9406,7 +9415,8 @@ int main(int argc, char **argv) {
         if (g_probe_7552_mode) sudo_argv[ai++] = "--probe-7552";
         if (g_fetch_fw_7552_mode) sudo_argv[ai++] = "--fetch-fw-7552";
         if (g_probe_egis_mode) sudo_argv[ai++] = "--probe-egis";
-        if (g_probe_0c4c_mode) sudo_argv[ai++] = "--probe-0c4c";
+        if (g_probe_0c4c_fingers) sudo_argv[ai++] = "--probe-0c4c-fingers";
+        else if (g_probe_0c4c_mode) sudo_argv[ai++] = "--probe-0c4c";
         if (g_fpbootd_daemon_mode) sudo_argv[ai++] = "--fpbootd-daemon";
         if (g_fingers_cmd == HT_FINGERS_LIST) sudo_argv[ai++] = "--list-fingers";
         if (g_fingers_cmd == HT_FINGERS_RENAME) sudo_argv[ai++] = "--rename-finger";
