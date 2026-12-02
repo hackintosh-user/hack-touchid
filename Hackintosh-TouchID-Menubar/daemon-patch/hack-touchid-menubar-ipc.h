@@ -51,6 +51,10 @@
 #define VFS5011_NOTIFY_PAM_ENABLED  VFS5011_NOTIFY_PREFIX ".pam_enabled"
 #define VFS5011_NOTIFY_PAM_DISABLED VFS5011_NOTIFY_PREFIX ".pam_disabled"
 
+/* Daemon -> pane (authentication sounds state confirmation, v2.1.0) */
+#define VFS5011_NOTIFY_SOUNDS_ENABLED  VFS5011_NOTIFY_PREFIX ".sounds_enabled"
+#define VFS5011_NOTIFY_SOUNDS_DISABLED VFS5011_NOTIFY_PREFIX ".sounds_disabled"
+
 /* Daemon -> client (the sensor has been released after a yield request) */
 #define VFS5011_NOTIFY_YIELD_READY       VFS5011_NOTIFY_PREFIX ".yield_ready"
 
@@ -63,6 +67,8 @@
 #define VFS5011_NOTIFY_REQUEST_LOCKSWIPE_DISABLE VFS5011_NOTIFY_PREFIX ".request_lockswipe_disable"
 #define VFS5011_NOTIFY_REQUEST_PAM_ENABLE        VFS5011_NOTIFY_PREFIX ".request_pam_enable"
 #define VFS5011_NOTIFY_REQUEST_PAM_DISABLE       VFS5011_NOTIFY_PREFIX ".request_pam_disable"
+#define VFS5011_NOTIFY_REQUEST_SOUNDS_ENABLE     VFS5011_NOTIFY_PREFIX ".request_sounds_enable"
+#define VFS5011_NOTIFY_REQUEST_SOUNDS_DISABLE    VFS5011_NOTIFY_PREFIX ".request_sounds_disable"
 
 /*
  * Preference pane (or any UI) -> daemon: set the match threshold. One distinct
@@ -113,6 +119,17 @@
     "/Library/Application Support/VFS5011/pam_disabled"
 
 /*
+ * Path to the persisted "authentication sounds are OFF" flag (v2.1.0). Presence
+ * of this file means no tone plays after a successful or a rejected fingerprint;
+ * absence means ON, which is the default. The file is the only state: the daemon,
+ * the Metallica agent and the client all stat it right before they would play a
+ * sound, so a change in the pane takes effect without a restart. The client
+ * (hack_touchid_client.c) has its own copy of this path, keep the two identical.
+ */
+#define VFS5011_SOUNDS_DISABLED_FLAG_PATH \
+    "/Library/Application Support/VFS5011/sounds_disabled"
+
+/*
  * Call once from main(), after the screenIsLocked/Unlocked observers
  * are registered and before CFRunLoopRun(). Registers observers on the
  * distributed notification center for the four "request_*" names, and
@@ -135,6 +152,10 @@ bool vfs5011_lockswipe_is_enabled(void);
 
 /* Returns true if fingerprint for sudo/su is switched on (the default). */
 bool vfs5011_pam_is_enabled(void);
+
+/* Returns true if the authentication sounds are switched on (the default).
+ * Reads the flag file each time, so call it right before playing a sound. */
+bool vfs5011_sounds_are_enabled(void);
 
 /*
  * Registers a callback that runs on the main run loop whenever the menu
