@@ -26,6 +26,8 @@ private enum Notify {
     static let requestLockSwipeDisable = "\(prefix).request_lockswipe_disable"
     static let requestPamEnable = "\(prefix).request_pam_enable"
     static let requestPamDisable = "\(prefix).request_pam_disable"
+    static let requestSoundsEnable = "\(prefix).request_sounds_enable"
+    static let requestSoundsDisable = "\(prefix).request_sounds_disable"
     static let thresholdPrefix = "\(prefix).request_threshold_"
     static let scanningEnabled = "\(prefix).scanning_enabled"
     static let scanningDisabled = "\(prefix).scanning_disabled"
@@ -33,6 +35,8 @@ private enum Notify {
     static let lockSwipeDisabled = "\(prefix).lockswipe_disabled"
     static let pamEnabled = "\(prefix).pam_enabled"
     static let pamDisabled = "\(prefix).pam_disabled"
+    static let soundsEnabled = "\(prefix).sounds_enabled"
+    static let soundsDisabled = "\(prefix).sounds_disabled"
     static let thresholdChanged = "\(prefix).threshold_changed"
 }
 
@@ -41,6 +45,8 @@ private enum Paths {
     static let lockSwipeFlag = "/Library/Application Support/VFS5011/lockswipe_enabled"
     /// Present means the fingerprint for sudo and su is OFF, absent means ON (the default).
     static let pamDisabledFlag = "/Library/Application Support/VFS5011/pam_disabled"
+    /// Present means the authentication sounds are OFF, absent means ON (the default).
+    static let soundsDisabledFlag = "/Library/Application Support/VFS5011/sounds_disabled"
     static let pamModule = "/usr/local/lib/pam/pam_hacktouchid.so"
     static let thresholdConf = "/usr/local/libexec/hack-touchid/match_threshold.conf"
     static let clientLink = "/usr/local/bin/hack-touchid"
@@ -273,6 +279,8 @@ class HackTouchIDPane: NSPreferencePane {
     private let lockSwipeHint = label("", secondary: true)
     private let pamSwitch = NSSwitch()
     private let pamHint = label("", secondary: true)
+    private let soundsSwitch = NSSwitch()
+    private let soundsHint = label("", secondary: true)
     private var tahoeBox: NSView?
     private var generalPage: NSView?
     private var aboutPage: NSView?
@@ -469,7 +477,8 @@ class HackTouchIDPane: NSPreferencePane {
         let center = DistributedNotificationCenter.default()
         let names = [Notify.scanningEnabled, Notify.scanningDisabled,
                      Notify.lockSwipeEnabled, Notify.lockSwipeDisabled,
-                     Notify.pamEnabled, Notify.pamDisabled, Notify.thresholdChanged]
+                     Notify.pamEnabled, Notify.pamDisabled,
+                     Notify.soundsEnabled, Notify.soundsDisabled, Notify.thresholdChanged]
         for n in names {
             let token = center.addObserver(forName: NSNotification.Name(n), object: nil, queue: .main) { [weak self] _ in
                 self?.refreshAll()
@@ -639,6 +648,12 @@ class HackTouchIDPane: NSPreferencePane {
             settingRow("Fingerprint for sudo and su", subtitle: pamHint, control: pamSwitch),
         ])
 
+        soundsSwitch.target = self
+        soundsSwitch.action = #selector(soundsChanged)
+        let soundsGroup = group(nil, rows: [
+            settingRow("Authentication sounds", subtitle: soundsHint, control: soundsSwitch),
+        ])
+
         lockSwipeSwitch.target = self
         lockSwipeSwitch.action = #selector(lockSwipeChanged)
         let touchLock = touchLockAvailable()
@@ -648,7 +663,7 @@ class HackTouchIDPane: NSPreferencePane {
         tahoeGroup.isHidden = macOSMajor() < 26 && !touchLock
         tahoeBox = tahoeGroup
 
-        for g in [authGroup, statusGroup, thresholdGroup, pamGroup, actionsGroup, tahoeGroup] {
+        for g in [authGroup, statusGroup, thresholdGroup, pamGroup, soundsGroup, actionsGroup, tahoeGroup] {
             page.addArrangedSubview(g)
             fillWidth(g, of: page)
         }
@@ -1329,6 +1344,14 @@ class HackTouchIDPane: NSPreferencePane {
             pamHint.stringValue = "Off. sudo and su ask for your password."
         }
 
+        // Authentication sounds
+        soundsSwitch.state = fileExists(Paths.soundsDisabledFlag) ? .off : .on
+        if soundsSwitch.state == .on {
+            soundsHint.stringValue = "On. A tone plays after a matched or a rejected fingerprint."
+        } else {
+            soundsHint.stringValue = "Off. Fingerprint results are silent."
+        }
+
         // Tahoe section
         tahoeBox?.isHidden = macOSMajor() < 26 && !touchLockAvailable()
         lockSwipeSwitch.state = fileExists(Paths.lockSwipeFlag) ? .on : .off
@@ -1372,6 +1395,10 @@ class HackTouchIDPane: NSPreferencePane {
 
     @objc private func pamChanged() {
         postRequest(pamSwitch.state == .on ? Notify.requestPamEnable : Notify.requestPamDisable)
+    }
+
+    @objc private func soundsChanged() {
+        postRequest(soundsSwitch.state == .on ? Notify.requestSoundsEnable : Notify.requestSoundsDisable)
     }
 
     @objc private func lockSwipeChanged() {
