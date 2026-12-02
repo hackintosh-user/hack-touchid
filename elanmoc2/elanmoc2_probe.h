@@ -10,12 +10,14 @@
  * probe: it finds the sensor, prints its USB descriptors, claims interface 0
  * and sends exactly two short query commands (firmware version and the number
  * of enrolled fingers) in the framing that the Linux elanmoc2 driver uses.
- * It never enrolls, never verifies, never deletes, never wipes, never resets
- * the device and never reads the identifiers of enrolled fingers. Its job is
+ * It never enrolls, never verifies, never deletes, never wipes and never
+ * resets the device. It reads the identifiers of enrolled fingers only when
+ * asked to (finger_info, see below). Its job is
  * to tell us whether this sensor, on macOS, answers the elanmoc2 protocol the
  * way it does on Linux, before any real backend is written.
  *
  * Run through the client:  sudo hack-touchid --probe-0c4c --debug
+ * With finger info:         sudo hack-touchid --probe-0c4c-fingers --debug
  *
  * Licensed under the GNU LGPL 2.1 or later, see elanmoc2_probe.c.
  */
@@ -28,7 +30,9 @@
  * with or without the 0x40 prefix), 1 if it was found but did not answer (or could not be opened or
  * claimed), 2 if it was not found at all, 3 on a libusb initialisation
  * failure. `debug` follows --debug / --debug-full: 0 = normal, 1 = libusb
- * transfer log on stderr, 2 = never truncate dumps. */
-int elanmoc2_probe_run(int debug);
+ * transfer log on stderr, 2 = never truncate dumps. `finger_info` non-zero
+ * adds the read-only finger info step: for each enrolled slot it asks for the
+ * stored user ID (cmd 0xff 0x12) and says whether libfprint made it. */
+int elanmoc2_probe_run(int debug, int finger_info);
 
 #endif /* __ELANMOC2_PROBE_H */
