@@ -645,14 +645,26 @@ static int load_match_threshold(void) {
 #define FAILURE_SOUND_PATH "/System/Library/Sounds/Basso.aiff"
 #define SUCCESS_SOUND_PATH "/System/Library/Sounds/Glass.aiff"
 
+/* Present means the authentication sounds are OFF (the System Settings pane
+ * writes it through the daemon). Same path as VFS5011_SOUNDS_DISABLED_FLAG_PATH
+ * in vfs5011/hack-touchid-menubar-ipc.h, keep the two identical. */
+#define SOUNDS_DISABLED_FLAG_PATH "/Library/Application Support/VFS5011/sounds_disabled"
+
+static bool auth_sounds_enabled(void) {
+    struct stat st;
+    return stat(SOUNDS_DISABLED_FLAG_PATH, &st) != 0;
+}
+
 /* Best-effort, backgrounded so it never blocks -- a missing sound
  * file or no afplay shouldn't affect matching, just skip the cue. */
 static void play_failure_sound(void) {
+    if (!auth_sounds_enabled()) return;
     int status = system("afplay " FAILURE_SOUND_PATH " > /dev/null 2>&1 &");
     (void)status;
 }
 
 static void play_success_sound(void) {
+    if (!auth_sounds_enabled()) return;
     int status = system("afplay " SUCCESS_SOUND_PATH " > /dev/null 2>&1 &");
     (void)status;
 }
