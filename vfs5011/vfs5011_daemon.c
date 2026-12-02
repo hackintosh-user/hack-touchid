@@ -763,11 +763,13 @@ static atomic_int g_failed_swipes = 0; /* reset whenever an episode starts or th
  * reason, this silently does nothing rather than treating a failed
  * *swipe* as a reason to fail the whole daemon. */
 static void play_failure_sound(void) {
+    if (!vfs5011_sounds_are_enabled()) return; /* switched off in the preference pane */
     int status = system("afplay " FAILURE_SOUND_PATH " > /dev/null 2>&1 &");
     (void)status; /* best-effort — a missing sound file shouldn't affect matching */
 }
 
 static void play_success_sound(void) {
+    if (!vfs5011_sounds_are_enabled()) return; /* switched off in the preference pane */
     int status = system("afplay " SUCCESS_SOUND_PATH " > /dev/null 2>&1 &");
     (void)status; /* best-effort, same reasoning as play_failure_sound() */
 }
