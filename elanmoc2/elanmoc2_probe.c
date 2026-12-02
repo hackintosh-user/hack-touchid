@@ -34,12 +34,19 @@
  *      interface/endpoint descriptors look like;
  *   2. interface 0 can be claimed;
  *   3. two fixed query commands get answered on the bulk endpoints:
- *      the firmware version and the number of enrolled fingers. Only the
- *      count is read, the finger identifiers are never requested.
+ *      the firmware version and the number of enrolled fingers;
+ *   4. only when asked for (--probe-0c4c-fingers): the stored user ID of each
+ *      enrolled finger slot, with the same read-only "finger info" query the
+ *      Linux driver uses to list prints (cmd 0xff 0x12 plus the slot index).
+ *      It shows whether the prints on the sensor were made by libfprint
+ *      (their user ID starts with "FP") or by something else such as
+ *      Windows Hello, which decides whether Verify can use them.
+ *      A user ID is a label stored on the sensor, not biometric data.
  * A tester's log of this is enough to decide whether the sensor can be
  * driven from macOS the same way, and what the firmware answers.
  *
- * The command table below is the ONLY thing this file ever sends over bulk.
+ * The command table below and the finger info query are the ONLY things this
+ * file ever sends over bulk.
  * There is deliberately no code path that builds an identify, enroll, commit,
  * delete, abort or wipe command, and no USB reset is sent (the Linux driver
  * resets the device when it opens it, this probe does not).
@@ -64,6 +71,9 @@
 #define PROBE_TIMEOUT_MS       3000
 #define PROBE_MAX_ATTEMPTS     3
 #define PROBE_OUT_MAX          8
+#define PROBE_MAX_FINGERS      10     /* slots the Linux driver walks (ELANMOC2_MAX_PRINTS) */
+#define PROBE_FINGER_INFO_LEN  64     /* reply size the Linux driver asks for */
+#define PROBE_USER_ID_OFFSET   2      /* 0x40, status byte, then the user ID */
 
 #define ELANMOC2_CMD_BYTE      0x40   /* first byte of every command and reply */
 
@@ -83,6 +93,11 @@ static const probe_cmd_t PROBE_CMDS[] = {
     { "enrolled finger count query (cmd 0xff 0x04)", { 0xff, 0x04 }, 2, 3, 1, 0 },
 };
 #define PROBE_CMD_COUNT ((int)(sizeof(PROBE_CMDS) / sizeof(PROBE_CMDS[0])))
+
+/* The finger info query: 0x40 0xff 0x12 <slot>. Read-only, only used with
+ * --probe-0c4c-fingers, one slot at a time. */
+static const probe_cmd_t PROBE_CMD_FINGER_INFO =
+    { "finger info query (cmd 0xff 0x12)", { 0xff, 0x12 }, 2, 4, 0, 0 };
 
 /* ---- framing ---------------------------------------------------------- */
 
@@ -109,6 +124,30 @@ static int elanmoc2_parse_version(const unsigned char *rsp, int len, int *major,
     *major = rsp[0];
     *minor = rsp[1];
     return 1;
+}
+
+/* Builds the finger info packet for one slot. Returns the packet length, or 0
+ * if the slot is outside 0..PROBE_MAX_FINGERS-1. */
+static int elanmoc2_build_finger_info_packet(unsigned char *out, int slot) {
+    if (slot < 0 || slot >= PROBE_MAX_FINGERS) return 0;
+    int n = elanmoc2_build_packet(out, &PROBE_CMD_FINGER_INFO);
+    if (n < 4) return 0;
+    out[3] = (unsigned char)slot;
+    return n;
+}
+
+/* Finds the user ID inside a finger info reply. Returns the number of user ID
+ * bytes (0 if the reply is too short or has no 0x40 prefix) and sets *id. */
+static int elanmoc2_finger_info_user_id(const unsigned char *rsp, int len, const unsigned char **id) {
+    if (len <= PROBE_USER_ID_OFFSET || !elanmoc2_reply_prefixed(rsp, len)) return 0;
+    *id = rsp + PROBE_USER_ID_OFFSET;
+    return len - PROBE_USER_ID_OFFSET;
+}
+
+/* 1 if the user ID starts with "FP", the marker libfprint writes when it
+ * enrolls a finger. */
+static int elanmoc2_user_id_is_libfprint(const unsigned char *id, int len) {
+    return len >= 2 && id[0] == 'F' && id[1] == 'P';
 }
 
 #ifndef ELANMOC2_PROBE_SELFTEST
@@ -192,19 +231,31 @@ static void print_strings(libusb_device_handle *h, const struct libusb_device_de
     /* The serial number string is left out on purpose (this sensor reports none). */
 }
 
+/* Prints bytes as ASCII, with a dot for anything that is not printable. */
+static void print_ascii(const unsigned char *b, int len) {
+    for (int i = 0; i < len; i++) putchar((b[i] >= 0x20 && b[i] < 0x7f) ? b[i] : '.');
+}
+
 /* ---- bulk exchange ---------------------------------------------------- */
 
 /* One command round trip with up to PROBE_MAX_ATTEMPTS tries: the Linux
  * driver retries the count query because some units occasionally answer with
  * an empty payload. Returns the reply length (>= 0) of the last attempt, or a
  * negative libusb error code if the write or read itself failed. */
-static int probe_exchange(libusb_device_handle *h, const probe_cmd_t *c,
+static int probe_exchange(libusb_device_handle *h, const probe_cmd_t *c, int slot,
                           unsigned char *rsp, int rsp_max) {
     unsigned char pkt[PROBE_OUT_MAX];
-    int pkt_len = elanmoc2_build_packet(pkt, c);
+    int pkt_len = slot >= 0 ? elanmoc2_build_finger_info_packet(pkt, slot)
+                            : elanmoc2_build_packet(pkt, c);
     int got = 0, r = 0;
 
-    printf("\n> %s\n", c->name);
+    if (slot >= 0) {
+        char label[96];
+        snprintf(label, sizeof(label), "%s, slot %d", c->name, slot);
+        printf("\n> %s\n", label);
+    } else {
+        printf("\n> %s\n", c->name);
+    }
     if (pkt_len == 0) {
         printf("  internal error: command does not fit the packet buffer\n");
         return LIBUSB_ERROR_OTHER;
@@ -245,7 +296,7 @@ static int probe_exchange(libusb_device_handle *h, const probe_cmd_t *c,
     return got;
 }
 
-int elanmoc2_probe_run(int debug) {
+int elanmoc2_probe_run(int debug, int finger_info) {
     g_dbg = debug;
     printf("ELAN WBF probe (04f3:0c4c or 04f3:0c00), read-only, nothing is written to the sensor's storage\n");
 
@@ -323,8 +374,9 @@ int elanmoc2_probe_run(int debug) {
 
     int rc = 1;
     int answered = 0;
+    int enrolled = -1;   /* stays -1 when the count reply could not be read */
     for (int i = 0; i < PROBE_CMD_COUNT; i++) {
-        int got = probe_exchange(h, &PROBE_CMDS[i], rsp, PROBE_IN_BUF_SIZE);
+        int got = probe_exchange(h, &PROBE_CMDS[i], -1, rsp, PROBE_IN_BUF_SIZE);
         /* Only a USB error or a timeout stops the probe. Any other reply,
          * prefixed or not, counts as an answer and the next query still runs. */
         if (got < 0) {
@@ -349,10 +401,59 @@ int elanmoc2_probe_run(int debug) {
             /* Only the number, never who the fingers are. With a 0x40 prefix
              * byte 1 is the count; without one the layout is unknown, so only
              * the raw bytes are reported. */
-            if (elanmoc2_reply_prefixed(rsp, got) && got >= 2)
+            if (elanmoc2_reply_prefixed(rsp, got) && got >= 2) {
+                enrolled = rsp[1];
                 printf("  enrolled fingers on the sensor: %d\n", rsp[1]);
-            else
+            } else
                 printf("  enrolled finger count: layout not recognised (%d bytes, no 0x40 prefix), see the raw bytes above\n", got);
+        }
+    }
+
+    if (finger_info) {
+        printf("\n--- finger info (read-only) ---\n"
+               "Each slot's user ID is a label stored on the sensor, not biometric data.\n"
+               "It may contain account information from Windows, so look at it before posting it, "
+               "and blank it out if you want.\n");
+        if (enrolled < 0) {
+            printf("skipped: the enrolled finger count was not read, so the slots to query are unknown\n");
+        } else if (enrolled == 0) {
+            printf("skipped: no fingers are enrolled on the sensor\n");
+        } else {
+            int slots = enrolled < PROBE_MAX_FINGERS ? enrolled : PROBE_MAX_FINGERS;
+            int full = 0, libfprint_ids = 0;
+            for (int slot = 0; slot < slots; slot++) {
+                int got = probe_exchange(h, &PROBE_CMD_FINGER_INFO, slot, rsp, PROBE_FINGER_INFO_LEN);
+                if (got < 0) {
+                    printf("\nUSB error on this query (%s), stopping the finger info step here.\n",
+                           libusb_error_name(got));
+                    break;
+                }
+                if (got < PROBE_FINGER_INFO_LEN) {
+                    printf("  short reply (%d of %d bytes). The Linux driver notes that some units refuse this query\n"
+                           "  until a finger has been verified once, so this may only mean the sensor is idle.\n",
+                           got, PROBE_FINGER_INFO_LEN);
+                    continue;
+                }
+                full++;
+                printf("  status byte: 0x%02x\n", rsp[1]);
+                const unsigned char *id = NULL;
+                int id_len = elanmoc2_finger_info_user_id(rsp, got, &id);
+                if (id_len == 0) {
+                    printf("  user ID: not found (reply has no 0x40 prefix)\n");
+                    continue;
+                }
+                printf("  user ID as text: ");
+                print_ascii(id, id_len);
+                printf("\n");
+                if (elanmoc2_user_id_is_libfprint(id, id_len)) {
+                    libfprint_ids++;
+                    printf("  user ID starts with \"FP\": yes (made by libfprint)\n");
+                } else {
+                    printf("  user ID starts with \"FP\": no (made by something else, such as Windows Hello)\n");
+                }
+            }
+            printf("\nfinger info finished: %d of %d slots answered with a full reply, %d made by libfprint\n",
+                   full, slots, libfprint_ids);
         }
     }
 
@@ -416,6 +517,34 @@ int main(void) {
                  !elanmoc2_parse_version(three, sizeof(three), &ma, &mi) &&
                  !elanmoc2_parse_version(fw, 0, &ma, &mi);
         printf("%-50s %s\n", "version reply 03 03 parsed as 3.3", ok ? "ok" : "FAIL");
+        if (!ok) bad++;
+    }
+    /* Finger info packet: 40 ff 12 <slot>, only slots 0..9. */
+    {
+        unsigned char pkt[PROBE_OUT_MAX];
+        static const unsigned char want0[] = { 0x40, 0xff, 0x12, 0x00 };
+        static const unsigned char want3[] = { 0x40, 0xff, 0x12, 0x03 };
+        int ok = elanmoc2_build_finger_info_packet(pkt, 0) == 4 && memcmp(pkt, want0, 4) == 0 &&
+                 elanmoc2_build_finger_info_packet(pkt, 3) == 4 && memcmp(pkt, want3, 4) == 0 &&
+                 elanmoc2_build_finger_info_packet(pkt, -1) == 0 &&
+                 elanmoc2_build_finger_info_packet(pkt, PROBE_MAX_FINGERS) == 0;
+        printf("%-50s %s\n", "finger info packet 40 ff 12 <slot>", ok ? "ok" : "FAIL");
+        if (!ok) bad++;
+    }
+    /* User ID layout and the libfprint "FP" marker. */
+    {
+        unsigned char rsp[PROBE_FINGER_INFO_LEN];
+        const unsigned char *id = NULL;
+        memset(rsp, 0, sizeof(rsp));
+        rsp[0] = 0x40; rsp[2] = 'F'; rsp[3] = 'P'; rsp[4] = '1';
+        int n = elanmoc2_finger_info_user_id(rsp, sizeof(rsp), &id);
+        int ok = n == PROBE_FINGER_INFO_LEN - 2 && id == rsp + 2 && elanmoc2_user_id_is_libfprint(id, n);
+        rsp[2] = 'X';
+        ok = ok && !elanmoc2_user_id_is_libfprint(id, n);
+        ok = ok && elanmoc2_finger_info_user_id(rsp, 2, &id) == 0;       /* too short */
+        rsp[0] = 0x00;
+        ok = ok && elanmoc2_finger_info_user_id(rsp, sizeof(rsp), &id) == 0; /* no prefix */
+        printf("%-50s %s\n", "finger info user ID parsing", ok ? "ok" : "FAIL");
         if (!ok) bad++;
     }
     printf(bad ? "\n%d check(s) FAILED\n" : "\nall checks passed\n", bad);
