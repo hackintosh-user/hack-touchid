@@ -1111,18 +1111,26 @@ enum AuthOverlayKind {
     var symbol: String {
         switch self {
         case .waiting, .cancelled: return "touchid"
-        case .success:             return "checkmark.circle"
-        case .notRecognized, .lockout: return "xmark.circle"
-        case .incomplete:          return "exclamationmark.circle"
+        case .success:             return "checkmark.circle.fill"
+        case .notRecognized, .lockout: return "xmark.circle.fill"
+        case .incomplete:          return "exclamationmark.circle.fill"
         }
     }
+    // System colors, so every card follows light and dark mode and the user's accessibility settings.
     var accent: NSColor {
         switch self {
-        case .waiting:       return NSColor(calibratedWhite: 0.94, alpha: 1)
-        case .success:       return NSColor(calibratedRed: 0.20, green: 0.80, blue: 0.45, alpha: 1)
-        case .notRecognized, .lockout: return NSColor(calibratedRed: 0.93, green: 0.30, blue: 0.32, alpha: 1)
-        case .incomplete:    return NSColor(calibratedRed: 0.96, green: 0.78, blue: 0.20, alpha: 1)
-        case .cancelled:     return NSColor(calibratedRed: 0.20, green: 0.78, blue: 0.90, alpha: 1)
+        case .waiting:       return .labelColor
+        case .success:       return .systemGreen
+        case .notRecognized, .lockout: return .systemRed
+        case .incomplete:    return .systemYellow
+        case .cancelled:     return .systemTeal
+        }
+    }
+    // Color that washes faintly through the glass. Waiting and Cancelled stay neutral.
+    var tint: NSColor? {
+        switch self {
+        case .waiting, .cancelled: return nil
+        default:                   return accent
         }
     }
     // Seconds on screen. nil = stays until the next event (Waiting).
@@ -1137,33 +1145,102 @@ enum AuthOverlayKind {
     }
 }
 
-// Draws one card: dark rounded rectangle, 1.5 pt accent border, icon on the left, text on the right.
+// Draws one card as a capsule of glass: the system's Liquid Glass on macOS 26 and later, a blurred
+// translucent material on older systems. No hard border, color only on the icon (plus a faint wash
+// of the result color through the glass), system fonts and colors so it follows light and dark mode.
+// Icon on the left, text on the right. The Cancelled card is taller and has a close button.
 final class AuthCardView: NSView {
     var onClose: (() -> Void)?
     private let kind: AuthOverlayKind
 
+    private static let singleLineHeight: CGFloat = 52
+    private static let twoLineHeight: CGFloat = 84
+
+    // `defaults write <app id> OverlayGlass -bool NO` forces the blurred fallback on Tahoe too.
+    private static var glassAllowed: Bool {
+        (UserDefaults.standard.object(forKey: "OverlayGlass") as? Bool) ?? true
+    }
+    private static func titleFont(twoLine: Bool) -> NSFont {
+        NSFont.systemFont(ofSize: twoLine ? 15 : 14, weight: .semibold)
+    }
+    private static let subtitleFont = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+
+    // Sets a property by name only if this macOS version has it, so a missing property can never crash.
+    @discardableResult
+    private static func setIfPossible(_ object: NSObject, _ key: String, _ value: Any) -> Bool {
+        let setter = "set" + key.prefix(1).uppercased() + String(key.dropFirst()) + ":"
+        guard object.responds(to: NSSelectorFromString(setter)) else { return false }
+        object.setValue(value, forKey: key)
+        return true
+    }
+
+    // Returns the backdrop view and the view the card content goes into. NSGlassEffectView is looked
+    // up at runtime, so the app still builds with an older SDK and simply uses the fallback there.
+    private static func makeBackdrop(radius: CGFloat, tint: NSColor?) -> (NSView, NSView) {
+        if glassAllowed, let glassClass = NSClassFromString("NSGlassEffectView") as? NSView.Type {
+            let glass = glassClass.init(frame: .zero)
+            let host = NSView(frame: .zero)
+            if setIfPossible(glass, "contentView", host) {
+                setIfPossible(glass, "cornerRadius", NSNumber(value: Double(radius)))
+                if let tint = tint { setIfPossible(glass, "tintColor", tint.withAlphaComponent(0.30)) }
+                return (glass, host)
+            }
+        }
+        let effect = NSVisualEffectView(frame: .zero)
+        effect.material = .hudWindow
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.wantsLayer = true
+        effect.layer?.cornerRadius = radius
+        effect.layer?.cornerCurve = .continuous
+        effect.layer?.masksToBounds = true
+        effect.layer?.borderWidth = 0.5
+        effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
+        let host = NSView(frame: .zero)
+        host.translatesAutoresizingMaskIntoConstraints = false
+        effect.addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
+            host.topAnchor.constraint(equalTo: effect.topAnchor),
+            host.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
+        ])
+        if let tint = tint {
+            host.wantsLayer = true
+            host.layer?.backgroundColor = tint.withAlphaComponent(0.14).cgColor
+        }
+        return (effect, host)
+    }
+
     init(kind: AuthOverlayKind) {
         self.kind = kind
         super.init(frame: .zero)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 0.97).cgColor
-        layer?.borderColor = kind.accent.cgColor
-        layer?.borderWidth = 1.5
-        layer?.cornerRadius = kind.subtitle == nil ? 16 : 18
+        let twoLine = kind.subtitle != nil
+        let height = twoLine ? AuthCardView.twoLineHeight : AuthCardView.singleLineHeight
+
+        let (backdrop, host) = AuthCardView.makeBackdrop(radius: height / 2, tint: kind.tint)
+        backdrop.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(backdrop)
+        NSLayoutConstraint.activate([
+            backdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
+            backdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
+            backdrop.topAnchor.constraint(equalTo: topAnchor),
+            backdrop.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
 
         let icon = NSImageView()
         icon.translatesAutoresizingMaskIntoConstraints = false
         if let img = NSImage(systemSymbolName: kind.symbol, accessibilityDescription: kind.title) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: kind.subtitle == nil ? 17 : 26, weight: .regular)
-            icon.image = img.withSymbolConfiguration(cfg)
+            let size = NSImage.SymbolConfiguration(pointSize: twoLine ? 26 : 21, weight: .medium)
+            let color = NSImage.SymbolConfiguration(hierarchicalColor: kind.accent)
+            icon.image = img.withSymbolConfiguration(size.applying(color))
         }
-        icon.contentTintColor = kind.accent
-        addSubview(icon)
+        host.addSubview(icon)
 
         let title = NSTextField(labelWithString: kind.title)
         title.translatesAutoresizingMaskIntoConstraints = false
-        title.textColor = NSColor(calibratedWhite: 0.97, alpha: 1)
-        title.font = NSFont.systemFont(ofSize: kind.subtitle == nil ? 14 : 16, weight: kind.subtitle == nil ? .medium : .semibold)
+        title.textColor = .labelColor
+        title.font = AuthCardView.titleFont(twoLine: twoLine)
         title.lineBreakMode = .byTruncatingTail
 
         let stack = NSStackView(views: [title])
@@ -1173,36 +1250,36 @@ final class AuthCardView: NSView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         if let sub = kind.subtitle {
             let subtitle = NSTextField(labelWithString: sub)
-            subtitle.textColor = NSColor(calibratedWhite: 0.70, alpha: 1)
-            subtitle.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+            subtitle.textColor = .secondaryLabelColor
+            subtitle.font = AuthCardView.subtitleFont
             stack.addArrangedSubview(subtitle)
         }
-        addSubview(stack)
+        host.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            icon.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 18),
+            icon.centerYAnchor.constraint(equalTo: host.centerYAnchor),
             stack.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.centerYAnchor.constraint(equalTo: host.centerYAnchor),
         ])
 
         if kind == .cancelled {
             let close = NSButton(title: "", target: self, action: #selector(closeTapped))
             close.translatesAutoresizingMaskIntoConstraints = false
             close.isBordered = false
-            close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close")?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
-            close.contentTintColor = kind.accent
-            addSubview(close)
+            close.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 18, weight: .regular))
+            close.contentTintColor = .secondaryLabelColor
+            host.addSubview(close)
             NSLayoutConstraint.activate([
-                close.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-                close.topAnchor.constraint(equalTo: topAnchor, constant: 14),
-                close.widthAnchor.constraint(equalToConstant: 20),
-                close.heightAnchor.constraint(equalToConstant: 20),
-                stack.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor, constant: -8),
+                close.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -18),
+                close.centerYAnchor.constraint(equalTo: host.centerYAnchor),
+                close.widthAnchor.constraint(equalToConstant: 22),
+                close.heightAnchor.constraint(equalToConstant: 22),
+                stack.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor, constant: -10),
             ])
         } else {
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18).isActive = true
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: host.trailingAnchor, constant: -22).isActive = true
         }
 
         setAccessibilityElement(true)
@@ -1217,17 +1294,17 @@ final class AuthCardView: NSView {
     // Card size, measured from the text so it never depends on layout timing. Floors keep the
     // short ones looking like the design.
     var preferredSize: NSSize {
-        let hasSub = kind.subtitle != nil
-        let titleFont = NSFont.systemFont(ofSize: hasSub ? 16 : 14, weight: hasSub ? .semibold : .medium)
-        var textW = (kind.title as NSString).size(withAttributes: [.font: titleFont]).width
+        let twoLine = kind.subtitle != nil
+        var textW = (kind.title as NSString).size(withAttributes: [.font: AuthCardView.titleFont(twoLine: twoLine)]).width
         if let sub = kind.subtitle {
-            let subW = (sub as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12.5)]).width
+            let subW = (sub as NSString).size(withAttributes: [.font: AuthCardView.subtitleFont]).width
             textW = max(textW, subW)
         }
-        let iconW: CGFloat = hasSub ? 30 : 20
-        let closeW: CGFloat = hasSub ? 34 : 0
-        let width = ceil(16 + iconW + 12 + textW + 18 + closeW)
-        return hasSub ? NSSize(width: max(272, width), height: 80) : NSSize(width: max(250, width), height: 50)
+        let iconW: CGFloat = twoLine ? 30 : 24
+        let closeW: CGFloat = twoLine ? 32 : 0
+        let width = ceil(18 + iconW + 12 + textW + 22 + closeW)
+        return twoLine ? NSSize(width: max(290, width), height: AuthCardView.twoLineHeight)
+                       : NSSize(width: max(240, width), height: AuthCardView.singleLineHeight)
     }
 }
 
@@ -1375,7 +1452,8 @@ final class AuthOverlay {
         panel.orderFrontRegardless()
         if AuthOverlay.lockScreenExperiment { SkyLightSpace.shared?.delegate(panel) }
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
+            ctx.duration = 0.30
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1.0) // soft settle
             panel.animator().alphaValue = 1
             panel.animator().setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
         }
@@ -1439,7 +1517,8 @@ final class AuthOverlay {
         currentKind = nil
         guard let panel = panel, panel.isVisible else { return }
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.18
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak panel] in
             // A newer card may have been shown while this one faded out.
