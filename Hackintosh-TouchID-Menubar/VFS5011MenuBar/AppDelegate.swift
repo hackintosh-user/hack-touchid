@@ -1176,14 +1176,21 @@ final class AuthCardView: NSView {
 
     // Returns the backdrop view and the view the card content goes into. NSGlassEffectView is looked
     // up at runtime, so the app still builds with an older SDK and simply uses the fallback there.
-    private static func makeBackdrop(radius: CGFloat, tint: NSColor?) -> (NSView, NSView) {
-        if glassAllowed, let glassClass = NSClassFromString("NSGlassEffectView") as? NSView.Type {
-            let glass = glassClass.init(frame: .zero)
-            let host = NSView(frame: .zero)
-            if setIfPossible(glass, "contentView", host) {
-                setIfPossible(glass, "cornerRadius", NSNumber(value: Double(radius)))
-                if let tint = tint { setIfPossible(glass, "tintColor", tint.withAlphaComponent(0.30)) }
-                return (glass, host)
+    // The third value says which look was built ("glass" or "blur (reason)"), for the style log.
+    private static func makeBackdrop(radius: CGFloat, tint: NSColor?) -> (NSView, NSView, String) {
+        var fallbackReason = "OverlayGlass is set to NO"
+        if glassAllowed {
+            if let glassClass = NSClassFromString("NSGlassEffectView") as? NSView.Type {
+                let glass = glassClass.init(frame: .zero)
+                let host = NSView(frame: .zero)
+                if setIfPossible(glass, "contentView", host) {
+                    setIfPossible(glass, "cornerRadius", NSNumber(value: Double(radius)))
+                    if let tint = tint { setIfPossible(glass, "tintColor", tint.withAlphaComponent(0.30)) }
+                    return (glass, host, "glass")
+                }
+                fallbackReason = "NSGlassEffectView has no contentView setter"
+            } else {
+                fallbackReason = "NSGlassEffectView class not found on this macOS"
             }
         }
         let effect = NSVisualEffectView(frame: .zero)
@@ -1209,7 +1216,18 @@ final class AuthCardView: NSView {
             host.wantsLayer = true
             host.layer?.backgroundColor = tint.withAlphaComponent(0.14).cgColor
         }
-        return (effect, host)
+        return (effect, host, "blur (\(fallbackReason))")
+    }
+
+    // Writes which look the last card used to /tmp/htid-overlay-style.log (one line, overwritten each
+    // time), with the macOS version and the Reduce Transparency setting, so a screenshot that looks
+    // wrong can be explained without guessing.
+    private static func logStyle(_ style: String, card: String) {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let line = "[\(stamp)] card=\(card) look=\(style) "
+            + "macOS=\(ProcessInfo.processInfo.operatingSystemVersionString) "
+            + "reduceTransparency=\(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)\n"
+        try? line.write(toFile: "/tmp/htid-overlay-style.log", atomically: true, encoding: .utf8)
     }
 
     init(kind: AuthOverlayKind) {
@@ -1218,7 +1236,8 @@ final class AuthCardView: NSView {
         let twoLine = kind.subtitle != nil
         let height = twoLine ? AuthCardView.twoLineHeight : AuthCardView.singleLineHeight
 
-        let (backdrop, host) = AuthCardView.makeBackdrop(radius: height / 2, tint: kind.tint)
+        let (backdrop, host, style) = AuthCardView.makeBackdrop(radius: height / 2, tint: kind.tint)
+        AuthCardView.logStyle(style, card: kind.title)
         backdrop.translatesAutoresizingMaskIntoConstraints = false
         addSubview(backdrop)
         NSLayoutConstraint.activate([
