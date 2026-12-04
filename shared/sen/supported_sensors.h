@@ -42,7 +42,7 @@
 #define HT_DEP_ALL (HT_DEP_LIBUSB | HT_DEP_OPENSSL | HT_DEP_INNOEXTRACT | HT_DEP_SEVENZIP)
 
 typedef struct {
-    const char *family;            /* build family: "vfs5011", "upek", "metallica", "vfs7552", "egis", "elan" or "elanmoc2" */
+    const char *family;            /* build family: "vfs5011", "upek", "metallica", "vfs7552", "egis", "elan", "elanmoc2", "goodix" or "cs9711" */
     unsigned deps_build;           /* HT_DEP_* bits needed to compile and link this family */
     unsigned deps_runtime;         /* HT_DEP_* bits needed while the client/daemon runs */
     const char *display_name;      /* shown in the client, e.g. "VFS5011" */
@@ -279,6 +279,45 @@ static const hack_touchid_sensor_t HACK_TOUCHID_SENSORS[] = {
         .pid                  = 0x0c00,
         .daemon_binary_name   = "elanmoc2_daemon",
         .install_script_name  = "elanmoc2/elanmoc2_agent_install.sh",
+        .backend_available    = 0,
+    },
+    {
+        /* Goodix USB fingerprint reader, 27c6:5125 (GitHub issue #22,
+         * reporter has a Huawei MateBook 16, Ryzen 7 5800H). Match-on-host:
+         * the reader returns an 80x64 image. The Linux reference talks to it
+         * over a secure session (TLS 1.2 PSK inside Goodix A0/B0 framing) and
+         * needs a one-time pairing write plus material taken from the Windows
+         * driver, so this is a hard sensor. Nov/Dec 2026: only the read-only,
+         * listen-only probe exists (hack-touchid --probe-goodix, see
+         * goodix/), it sends nothing to the sensor. backend_available stays 0
+         * until the secure session has run on real hardware. */
+        .family              = "goodix",
+        .deps_build          = HT_DEP_LIBUSB,
+        .deps_runtime        = HT_DEP_LIBUSB,
+        .display_name        = "Goodix USB (27c6:5125)",
+        .vid                  = 0x27c6,
+        .pid                  = 0x5125,
+        .daemon_binary_name   = "goodix_daemon",
+        .install_script_name  = "goodix/goodix_agent_install.sh",
+        .backend_available    = 0,
+    },
+    {
+        /* Chipsailing CS9711 external USB dongle, 2541:0236 (GitHub issue
+         * #24). Match-on-host: raw image over USB, no on-device matching. The
+         * Linux libfprint CS9711 driver (LGPL) uses 8 byte EA..EA commands on
+         * bulk 0x01/0x81 and a 68x118 image. The same driver also lists
+         * 2541:9711, which gets its own row only if a tester has it. Dec 2026:
+         * only the read-only probe exists (hack-touchid --probe-cs9711, see
+         * cs9711/), it sends one state query. backend_available stays 0 until
+         * capture, Enroll and Verify have run on real hardware. */
+        .family              = "cs9711",
+        .deps_build          = HT_DEP_LIBUSB,
+        .deps_runtime        = HT_DEP_LIBUSB,
+        .display_name        = "Chipsailing CS9711",
+        .vid                  = 0x2541,
+        .pid                  = 0x0236,
+        .daemon_binary_name   = "cs9711_daemon",
+        .install_script_name  = "cs9711/cs9711_agent_install.sh",
         .backend_available    = 0,
     },
 };
