@@ -104,6 +104,24 @@ case ",$FAMILIES," in
         ;;
 esac
 
+# Goodix USB (27c6:5125): libusb-only read-only, listen-only probe. Only
+# compiled in when that family is part of the build, like VFS7552 above.
+case ",$FAMILIES," in
+    *,goodix,*)
+        SENSOR_SRC="$SENSOR_SRC goodix/goodix_probe.c"
+        CFLAGS="-DHT_WITH_GOODIX $CFLAGS"
+        ;;
+esac
+
+# Chipsailing CS9711 (2541:0236): libusb-only read-only probe. Only compiled
+# in when that family is part of the build, like VFS7552 above.
+case ",$FAMILIES," in
+    *,cs9711,*)
+        SENSOR_SRC="$SENSOR_SRC cs9711/cs9711_probe.c"
+        CFLAGS="-DHT_WITH_CS9711 $CFLAGS"
+        ;;
+esac
+
 # shellcheck disable=SC2086
 clang $CFLAGS \
     $COMMON_SRC $SENSOR_SRC \
