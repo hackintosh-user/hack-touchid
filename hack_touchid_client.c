@@ -94,6 +94,19 @@
 #include "elanmoc2_probe.h"
 #endif
 
+#ifdef HT_WITH_GOODIX
+/* Goodix USB (27c6:5125): libusb-only read-only, listen-only probe. Only
+ * compiled in when the build includes the goodix family, see
+ * scripts/build_client.sh. */
+#include "goodix_probe.h"
+#endif
+
+#ifdef HT_WITH_CS9711
+/* Chipsailing CS9711 (2541:0236): libusb-only read-only probe. Only compiled
+ * in when the build includes the cs9711 family, see scripts/build_client.sh. */
+#include "cs9711_probe.h"
+#endif
+
 #define VFS5011_VID 0x138a
 #define VFS5011_PID 0x0018
 
@@ -861,6 +874,18 @@ static bool g_probe_0c4c_mode = false;
 /* --probe-0c4c-fingers: the same probe plus the read-only finger info step
  * (stored user ID of each enrolled slot). Implies g_probe_0c4c_mode. */
 static bool g_probe_0c4c_fingers = false;
+
+/* Set by argv parsing in main() for the Goodix USB (27c6:5125) tester flag.
+ * --probe-goodix: read-only, listen-only USB probe (descriptors, claim,
+ * a short passive listen), nothing is sent to the sensor. Survives the sudo
+ * re-exec. */
+static bool g_probe_goodix_mode = false;
+
+/* Set by argv parsing in main() for the Chipsailing CS9711 (2541:0236)
+ * tester flag. --probe-cs9711: read-only USB probe (descriptors, claim and
+ * one state query), nothing else is written to the sensor. Survives the
+ * sudo re-exec. */
+static bool g_probe_cs9711_mode = false;
 
 /* Set by argv parsing in main() when "--check-updates" is passed.
  * Same headless-dispatch pattern as g_diag_pid_mode/g_deploy_agent_mode
@@ -2194,6 +2219,8 @@ static void print_usage(void) {
     printf("  --probe-egis        EGIS ETU905A80-E (1c7a:05a1): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --probe-0c4c        ELAN WBF (04f3:0c4c, 04f3:0c00): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --probe-0c4c-fingers  Same probe, plus the stored user ID of each enrolled finger (read-only)\n");
+    printf("  --probe-goodix      Goodix USB (27c6:5125): read-only, listen-only USB probe and exit (tester tool, run with --debug)\n");
+    printf("  --probe-cs9711      Chipsailing CS9711 (2541:0236): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --cli               Skip the preference pane question and start the CLI client\n");
     printf("  --pane              Open the installed preference pane instead of the CLI client\n");
     printf("  --list-fingers      Print the enrolled prints as JSON and exit (used by the Settings pane)\n");
@@ -9237,6 +9264,34 @@ static int run_elanmoc2_tools(void) {
 #endif
 }
 
+/* --probe-goodix: Goodix USB (27c6:5125) tester tool. Returns the process
+ * exit code. In a build without the goodix family it only tells the user how
+ * to rebuild. */
+static int run_goodix_tools(void) {
+#ifdef HT_WITH_GOODIX
+    return goodix_probe_run(g_metallica_mis_debug);
+#else
+    vfsc_warn("This build has no Goodix support (it was built for a different sensor).\n");
+    vfsc_warn("Rebuild with:\n");
+    vfsc_warn("  ./prep_and_build.sh --sensor goodix\n");
+    return 1;
+#endif
+}
+
+/* --probe-cs9711: Chipsailing CS9711 (2541:0236) tester tool. Returns the
+ * process exit code. In a build without the cs9711 family it only tells the
+ * user how to rebuild. */
+static int run_cs9711_tools(void) {
+#ifdef HT_WITH_CS9711
+    return cs9711_probe_run(g_metallica_mis_debug);
+#else
+    vfsc_warn("This build has no CS9711 support (it was built for a different sensor).\n");
+    vfsc_warn("Rebuild with:\n");
+    vfsc_warn("  ./prep_and_build.sh --sensor cs9711\n");
+    return 1;
+#endif
+}
+
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--capture-elan") == 0) {
@@ -9343,6 +9398,14 @@ int main(int argc, char **argv) {
             g_probe_0c4c_fingers = true;
             g_verbose_boot = false;
         }
+        if (strcmp(argv[i], "--probe-goodix") == 0) {
+            g_probe_goodix_mode = true;
+            g_verbose_boot = false;
+        }
+        if (strcmp(argv[i], "--probe-cs9711") == 0) {
+            g_probe_cs9711_mode = true;
+            g_verbose_boot = false;
+        }
         if (strcmp(argv[i], "--fpbootd-daemon") == 0) {
             g_fpbootd_daemon_mode = true;
         }
@@ -9429,6 +9492,8 @@ int main(int argc, char **argv) {
         if (g_probe_egis_mode) sudo_argv[ai++] = "--probe-egis";
         if (g_probe_0c4c_fingers) sudo_argv[ai++] = "--probe-0c4c-fingers";
         else if (g_probe_0c4c_mode) sudo_argv[ai++] = "--probe-0c4c";
+        if (g_probe_goodix_mode) sudo_argv[ai++] = "--probe-goodix";
+        if (g_probe_cs9711_mode) sudo_argv[ai++] = "--probe-cs9711";
         if (g_fpbootd_daemon_mode) sudo_argv[ai++] = "--fpbootd-daemon";
         if (g_fingers_cmd == HT_FINGERS_LIST) sudo_argv[ai++] = "--list-fingers";
         if (g_fingers_cmd == HT_FINGERS_RENAME) sudo_argv[ai++] = "--rename-finger";
@@ -9557,6 +9622,15 @@ int main(int argc, char **argv) {
      * tools above. */
     if (g_probe_0c4c_mode) {
         return run_elanmoc2_tools();
+    }
+
+    /* --probe-goodix and --probe-cs9711: tester tools, same reasoning as
+     * the VFS7552 tools above. */
+    if (g_probe_goodix_mode) {
+        return run_goodix_tools();
+    }
+    if (g_probe_cs9711_mode) {
+        return run_cs9711_tools();
     }
 
     /* --enroll-test: headless Metallica MIS enrollment test, same

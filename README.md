@@ -51,8 +51,8 @@ This Table will have the currently Supported Sensors or sensors in **Development
 | ELAN WBF               | 04f3 | 0c00 | **Developing, read-only probe (`--probe-0c4c`)** (issue #26)                  | **Features in development**.     |
 | Synaptics VFS7552      | 138a | 00ab | **Planned support** (requested in issue #13)                                  | **Planned.**                     |
 | Broadcom BCM5880       | 0a5c | 5834 | **Planned support** (requested in issue #21)                                  | **Planned.**                     |
-| Goodix USB             | 27c6 | 5125 | **Planned support** (requested in issue #22)                                  | **Planned.**                     |
-| Chipsailing CS9711     | 2541 | 0236 | **Planned support** (requested in issue #24)                                  | **Planned.**                     |
+| Goodix USB             | 27c6 | 5125 | **Developing, read-only probe (`--probe-goodix`)** (issue #22)                | **Features in development**.     |
+| Chipsailing CS9711     | 2541 | 0236 | **Developing, read-only probe (`--probe-cs9711`)** (issue #24)                | **Features in development**.     |
 
  * Please Keep in Mind that some sensor names are **too long to fit in the table** the VID:PID for each currently or planned sensor will be in the table and regardless the client itself checks if your sensor is supported.
  * Please also keep in mind that when you want to open a **Github Issue** that the sensor VID:PID is **Required**. I won't be able to help if you open an issue and say my sensor doesn't work.
