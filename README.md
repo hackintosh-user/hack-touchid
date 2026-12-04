@@ -10,7 +10,7 @@
   lock screen unlock and System Settings authentication prompts, driven by
   a real fingerprint sensor instead of a password.
   
-  * Current version: ```v2.0.2```
+  * Current version: ```v2.0.3```
   * Current Menubar app version: ```v1.4.1```
   * Please keep in mind the current version in development is **v2.1.0**, and is on the **Active-development branch**, switch to the active-development branch if you want the latest Builds of HTID but most could have bugs and issues. So be **warned**
   *  [CHANGELOG:](https://github.com/hackintosh-user/hack-touchid/blob/main/CHANGELOG.md)
