@@ -1,6 +1,7 @@
 #ifndef __METALLICA_MIS_ENROLL_H
 #define __METALLICA_MIS_ENROLL_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /*
@@ -109,11 +110,14 @@ int metallica_mis_do_verify_test(void);
 #define MMIS_AGENT_NO_FINGER (-2)   /* nobody touched the sensor in time */
 #define MMIS_AGENT_ABORTED   (-4)   /* the abort callback fired: close and reopen before reuse */
 #define MMIS_AGENT_ERROR     (-1)   /* close and reopen before reuse */
+#define MMIS_AGENT_BAD_TOUCH (-5)   /* the touch was not usable (finger already down, lifted too early,
+                                     * scan problem): the session is fine, keep it and wait for the next touch */
 
 /* Polled while waiting for a finger (about every 300 ms). Return non-zero to stop waiting. */
 void metallica_mis_agent_set_abort_cb(int (*cb)(void));
 
-/* Opens the sensor, secure session, counts stored prints, calibrates (first call only).
+/* Opens the sensor, secure session, counts stored prints, calibrates (first call only,
+ * or again after metallica_mis_agent_invalidate_calibration()).
  * Returns 0, -1, or MMIS_SESSION_FAILED when the host identity is wrong. */
 int metallica_mis_agent_open(void);
 
@@ -124,5 +128,12 @@ int metallica_mis_agent_prints(void);
 int metallica_mis_agent_identify(uint32_t *usr_id, uint16_t *subtype);
 
 void metallica_mis_agent_close(void);
+
+/* Forgets the kept calibration so the next metallica_mis_agent_open() calibrates again.
+ * Used after the agent gave up on a run of failed touches (a bad baseline survives reopen). */
+void metallica_mis_agent_invalidate_calibration(void);
+
+/* True while a calibration is kept in memory (the next open will not calibrate). */
+bool metallica_mis_agent_is_calibrated(void);
 
 #endif /* __METALLICA_MIS_ENROLL_H */

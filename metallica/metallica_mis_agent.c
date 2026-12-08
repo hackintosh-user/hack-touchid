@@ -61,6 +61,8 @@
 #endif
 
 #define MAX_FAILED_TOUCHES 4      /* non-matching touches in one episode before falling back to the password */
+#define MAX_BAD_TOUCH_STREAK 8    /* unusable touches in a row before the session is closed and reopened */
+#define BAD_TOUCH_PAUSE_US 300000 /* short pause after an unusable touch before the sensor is armed again */
 #define MAX_OPEN_FAILURES 3       /* sensor session could not be opened this many times in a row: give up */
 #define MMIS_HOST_ID_CONF_PATH "/usr/local/libexec/hack-touchid/metallica_host_identity.conf"
 #define MMIS_HOST_ID_MAX 120
@@ -211,6 +213,16 @@ static atomic_bool g_session_flush = false;  /* polling thread: drop the open se
 static atomic_bool g_session_held = false;   /* polling thread: a sensor session is open */
 static atomic_llong g_wake_settle_until = 0; /* monotonic ms: open the sensor by this time at the latest */
 static atomic_llong g_wake_floor_until = 0;  /* monotonic ms: do not open the sensor before this */
+
+/* Background calibration. The calibration baseline must be captured with NO finger on the sensor: a
+ * baseline taken with a finger resting on it (an impatient touch while the lock screen opens the sensor)
+ * is kept for the life of the agent and makes every later touch fail, or read as a phantom press. So when
+ * the baseline is missing (agent start, or after a lockout) it is taken while the screen is unlocked and
+ * the user is away from the sensor, never on the unlock path. */
+#define PREWARM_AFTER_START_MS  4000   /* quiet time after the agent starts */
+#define PREWARM_AFTER_UNLOCK_MS 5000   /* quiet time after an unlock: the unlocking finger is lifted by then */
+#define PREWARM_RETRY_MS        300000 /* after a failed background calibration, try again no sooner than this */
+static atomic_llong g_prewarm_not_before_ms = 0; /* monotonic ms: no background calibration before this */
 
 /* Auth triggers, same as the VFS5011 daemon: the lock screen, or a
  * SecurityAgent / System Settings padlock with a secure text field. */
@@ -800,6 +812,7 @@ static void on_screen_unlocked(void) {
     atomic_store(&g_trigger_source, TRIGGER_NONE);
     atomic_store(&g_lock_screen_since_ms, 0);
     atomic_store(&g_failed_swipes, 0);
+    atomic_store(&g_prewarm_not_before_ms, monotonic_ms() + PREWARM_AFTER_UNLOCK_MS);
     if (g_trigger_secure_field) { CFRelease(g_trigger_secure_field); g_trigger_secure_field = NULL; }
 
     /* Never keep the password resident while idle. */
@@ -1219,6 +1232,11 @@ static void handle_no_match(void) {
     if (fails >= MAX_FAILED_TOUCHES) {
         print_timestamp();
         printf("Touch failed %d times in a row -> giving up, use the password.\n", fails);
+        /* A bad calibration baseline (taken with a finger on the sensor or too soon after wake) is kept
+         * for the life of the agent, so recalibrate on the next session open. */
+        metallica_mis_agent_invalidate_calibration();
+        print_timestamp();
+        printf("Calibration will be redone on the next sensor session.\n");
         if (g_trigger_secure_field) { CFRelease(g_trigger_secure_field); g_trigger_secure_field = NULL; }
         atomic_store(&g_trigger_source, TRIGGER_NONE);
         atomic_store(&g_failed_swipes, 0);
@@ -1243,10 +1261,23 @@ static bool wake_settled(void) {
     if (now >= atomic_load(&g_wake_settle_until)) return true;
     if (now < atomic_load(&g_wake_floor_until)) return false;
     if (!metallica_mis_sensor_is_present()) return false;
+    long long since_wake = now - (atomic_load(&g_wake_settle_until) - WAKE_SETTLE_MS);
     atomic_store(&g_wake_settle_until, now);
     print_timestamp();
-    printf("Sensor is back on the USB bus, opening a session without waiting out the full settle time.\n");
+    printf("Sensor is back on the USB bus %lld ms after wake, opening a session without waiting out the full settle time.\n",
+           since_wake);
     return true;
+}
+
+/* True when the calibration baseline is missing and it is a safe moment to take it: idle, screen unlocked
+ * for a while, no sleep or wake in progress, nobody else holding the sensor, sensor on the USB bus. */
+static bool prewarm_allowed(void) {
+    if (metallica_mis_agent_is_calibrated()) return false;
+    if (monotonic_ms() < atomic_load(&g_prewarm_not_before_ms)) return false;
+    if (yield_is_active() || atomic_load(&g_sleeping) || !atomic_load(&g_running)) return false;
+    if (screen_is_locked_now()) return false;
+    if (!wake_settled()) return false;
+    return metallica_mis_sensor_is_present();
 }
 
 static void *polling_thread_main(void *arg) {
@@ -1255,6 +1286,7 @@ static void *polling_thread_main(void *arg) {
     int open_failures = 0;
     int error_streak = 0;
     int lock_retries = 0;
+    int bad_touch_streak = 0;
     metallica_mis_agent_set_abort_cb(abort_wait_cb);
 
     while (atomic_load(&g_running)) {
@@ -1278,6 +1310,22 @@ static void *polling_thread_main(void *arg) {
             open_failures = 0;
             error_streak = 0;
             lock_retries = 0;
+            if (st == STATE_IDLE && prewarm_allowed()) {
+                /* Take the missing calibration now, with the screen unlocked, so the lock screen never has to. */
+                atomic_store(&g_session_held, true);
+                int prc = metallica_mis_agent_open();
+                if (prc == 0) {
+                    metallica_mis_agent_close();
+                    print_timestamp();
+                    printf("Sensor calibrated in the background, the lock screen will open without calibrating.\n");
+                } else {
+                    atomic_store(&g_prewarm_not_before_ms, monotonic_ms() + PREWARM_RETRY_MS);
+                    print_timestamp();
+                    printf("Background calibration did not finish, the lock screen will calibrate instead.\n");
+                }
+                atomic_store(&g_session_held, false);
+                continue;
+            }
             usleep(200000);
             continue;
         }
@@ -1334,9 +1382,20 @@ static void *polling_thread_main(void *arg) {
              * on while waiting (the screen locked first), trigger_touch_lock() sees that and does nothing. */
             if (r == MMIS_AGENT_MATCH) {
                 error_streak = 0;
+                bad_touch_streak = 0;
                 trigger_touch_lock();
             } else if (r == MMIS_AGENT_NO_MATCH || r == MMIS_AGENT_NO_FINGER) {
                 error_streak = 0;
+                bad_touch_streak = 0;
+            } else if (r == MMIS_AGENT_BAD_TOUCH) {
+                error_streak = 0;
+                if (++bad_touch_streak >= MAX_BAD_TOUCH_STREAK) {
+                    metallica_mis_agent_close();
+                    session_open = false;
+                    bad_touch_streak = 0;
+                } else {
+                    usleep(BAD_TOUCH_PAUSE_US);
+                }
             } else {
                 metallica_mis_agent_close();
                 session_open = false;
@@ -1351,15 +1410,27 @@ static void *polling_thread_main(void *arg) {
         }
         if (r == MMIS_AGENT_MATCH) {
             error_streak = 0;
+            bad_touch_streak = 0;
             print_timestamp();
             printf("Sensor matched a stored print (user %u, finger %u).\n", (unsigned)user_id, (unsigned)subtype);
             handle_match();
         } else if (r == MMIS_AGENT_NO_MATCH) {
             error_streak = 0;
+            bad_touch_streak = 0;
             handle_no_match();
         } else if (r == MMIS_AGENT_NO_FINGER) {
             error_streak = 0; /* nobody touched it in 30 s: keep waiting while the episode lasts */
+            bad_touch_streak = 0;
+        } else if (r == MMIS_AGENT_BAD_TOUCH && ++bad_touch_streak < MAX_BAD_TOUCH_STREAK) {
+            /* The touch could not be used (finger already down when the scan began, lifted too early, or a
+             * scan problem). The session is fine, so keep it and wait for the next touch, like the client's
+             * Verify does. Closing and reopening here cost about 3 s and made the next touch fail the same way. */
+            error_streak = 0;
+            print_timestamp();
+            printf("Touch not usable (%d), keeping the sensor session and waiting for the next touch.\n", bad_touch_streak);
+            usleep(BAD_TOUCH_PAUSE_US);
         } else {
+            bad_touch_streak = 0;
             /* MMIS_AGENT_ABORTED (episode ended / yield) or an error: the session must be closed and reopened. */
             metallica_mis_agent_close();
             session_open = false;
@@ -1583,6 +1654,7 @@ int main(int argc, char **argv) {
     }
 
     pthread_t poll_thread;
+    atomic_store(&g_prewarm_not_before_ms, monotonic_ms() + PREWARM_AFTER_START_MS);
     if (pthread_create(&poll_thread, NULL, polling_thread_main, NULL) != 0) {
         fprintf(stderr, "Failed to start polling thread: %s\n", strerror(errno));
         return 1;
