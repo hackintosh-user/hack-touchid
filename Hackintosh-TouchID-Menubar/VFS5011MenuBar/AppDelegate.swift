@@ -1176,10 +1176,10 @@ final class AuthCardView: NSView {
     // Size multiplier: 1 normally, smaller for the card over the lock screen password field.
     private let s: CGFloat
 
-    // Compact size on the lock screen. Tune with: defaults write <app id> OverlayCompactScale -float 0.8
+    // Compact size on the lock screen. Tune with: defaults write <app id> OverlayCompactScale -float 0.88
     static var compactScale: CGFloat {
         let v = UserDefaults.standard.double(forKey: "OverlayCompactScale")
-        return v >= 0.5 && v <= 1 ? CGFloat(v) : 0.8
+        return v >= 0.5 && v <= 1 ? CGFloat(v) : 0.88
     }
 
     private static let singleLineHeight: CGFloat = 52
@@ -1415,12 +1415,12 @@ final class AuthOverlay {
 
     // Lock screen placement: when on (menu bar toggle), cards sit over the password field instead
     // of the top middle, which covers the date. Only applies while the screen is locked.
-    // Tune the height with: defaults write com.vfs5011.hackintosh.menubar OverlayPasswordYFraction -float 0.088
+    // Tune the height with: defaults write com.vfs5011.hackintosh.menubar OverlayPasswordYFraction -float 0.092
     static let cardOverPasswordKey = "OverlayOverPassword"
     static var cardOverPassword: Bool { UserDefaults.standard.bool(forKey: cardOverPasswordKey) }
     static var passwordFieldYFraction: CGFloat {
         let v = UserDefaults.standard.double(forKey: "OverlayPasswordYFraction")
-        return v > 0 ? CGFloat(v) : 0.088 // field centre, as a share of the screen height from the bottom
+        return v > 0 ? CGFloat(v) : 0.092 // field centre, as a share of the screen height from the bottom
     }
     var onLockScreen = false
 
