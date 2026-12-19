@@ -271,7 +271,11 @@ class HackTouchIDPane: NSPreferencePane {
     private let authSwitch = NSSwitch()
     private let authStatus = label("", secondary: true)
     private let daemonValue = label("")
-    private let clientValue = label("")
+    // Status > Client shows the version only; a click toggles the build number.
+    private let clientValueButton = NSButton(title: "", target: nil, action: nil)
+    private var clientShort = ""
+    private var clientFull = ""
+    private var showClientBuild = false
     private let menubarValue = label("")
     private let sensorValue = label("")
     private let thresholdPopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -645,10 +649,16 @@ class HackTouchIDPane: NSPreferencePane {
         page.alignment = .leading
         page.spacing = 16
 
-        for f in [daemonValue, clientValue, menubarValue, sensorValue] { f.alignment = .right }
+        for f in [daemonValue, menubarValue, sensorValue] { f.alignment = .right }
+        clientValueButton.isBordered = false
+        clientValueButton.alignment = .right
+        clientValueButton.font = .systemFont(ofSize: NSFont.systemFontSize)
+        clientValueButton.target = self
+        clientValueButton.action = #selector(clientVersionTapped)
+        clientValueButton.toolTip = "Click to show or hide the build number"
         let statusGroup = group("Status", rows: [
             settingRow("Daemon", control: daemonValue),
-            settingRow("Client", control: clientValue),
+            settingRow("Client", control: clientValueButton),
             settingRow("Menu bar app", control: menubarValue),
             settingRow("Sensor", control: sensorValue),
         ])
@@ -1310,7 +1320,10 @@ class HackTouchIDPane: NSPreferencePane {
         daemonValue.textColor = daemonLabelFound ? .labelColor : .systemOrange
 
         // Client version from the real binary's folder (the symlink target).
-        clientValue.stringValue = clientVersionString()
+        let cv = clientVersionStrings()
+        clientShort = cv.short
+        clientFull = cv.full
+        clientValueButton.title = showClientBuild ? clientFull : clientShort
 
         // Menu bar app: found through the running process, since users run it
         // from /Applications or straight from the build folder.
@@ -1374,20 +1387,26 @@ class HackTouchIDPane: NSPreferencePane {
         return v
     }
 
-    private func clientVersionString() -> String {
+    /// The version alone ("v2.1.0") and with the build ("v2.1.0 (26C040)"), no branch.
+    private func clientVersionStrings() -> (short: String, full: String) {
         let real = (try? FileManager.default.destinationOfSymbolicLink(atPath: Paths.clientLink)) ?? Paths.clientLink
         let dir = (real as NSString).deletingLastPathComponent
         guard let text = readSmallFile(dir + "/VERSION.txt") else {
-            return fileExists(Paths.clientLink) ? "Installed (version unreadable)" : "Not installed"
+            let t = fileExists(Paths.clientLink) ? "Installed (version unreadable)" : "Not installed"
+            return (t, t)
         }
         let kv = parseKeyValues(text)
-        let v = kv["VERSION"] ?? "?"
+        let v = "v\(kv["VERSION"] ?? "?")"
         let b = kv["BUILD"].map { " (\($0))" } ?? ""
-        let br = kv["BRANCH"].map { ", \($0)" } ?? ""
-        return "v\(v)\(b)\(br)"
+        return (v, v + b)
     }
 
     // MARK: Actions
+
+    @objc private func clientVersionTapped() {
+        showClientBuild.toggle()
+        clientValueButton.title = showClientBuild ? clientFull : clientShort
+    }
 
     @objc private func authSwitchChanged() {
         postRequest(authSwitch.state == .on ? Notify.requestEnable : Notify.requestDisable)
