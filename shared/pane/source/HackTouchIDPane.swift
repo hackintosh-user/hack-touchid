@@ -472,7 +472,8 @@ class HackTouchIDPane: NSPreferencePane {
     /// pane, or switching between a long tab and a short one), so the pane opened half way down or
     /// at the bottom. Put the view back at the top.
     private func scrollToTop() {
-        guard let view = mainView, let scroll = view.enclosingScrollView, let doc = scroll.documentView else { return }
+        let view: NSView = mainView
+        guard let scroll = view.enclosingScrollView, let doc = scroll.documentView else { return }
         let clip = scroll.contentView
         // Where the pane's own view sits inside the scroll view's document, so this works whether
         // the document is the pane view itself or a wrapper around it.
