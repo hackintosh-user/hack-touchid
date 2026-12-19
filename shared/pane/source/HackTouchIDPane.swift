@@ -271,6 +271,11 @@ private func touchLockAvailable() -> Bool {
     FileManager.default.fileExists(atPath: "/Library/Application Support/VFS5011/touch_lock_available")
 }
 
+/// Scroll view document whose origin is the top-left, so a tab always starts at its top.
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 // MARK: - The pane
 
 @objc(HackTouchIDPane)
@@ -341,7 +346,6 @@ class HackTouchIDPane: NSPreferencePane {
 
     // Tabs actually offered in the segmented control (Sensor only when needed)
     private var tabPages: [NSView?] = []
-    private var pageStack: NSStackView?
 
     private var refreshTimer: Timer?
     private var observers: [NSObjectProtocol] = []
@@ -396,24 +400,25 @@ class HackTouchIDPane: NSPreferencePane {
     }
 
     override func loadMainView() -> NSView {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 668, height: 640))
+        // Fixed-size pane. Each tab scrolls inside its own scroll view, so System Settings never
+        // has to resize or scroll the pane itself (that is what made the tabs jump around).
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 668, height: 600))
         root.autoresizingMask = [.width, .height]
 
-        let page = NSStackView()
-        page.orientation = .vertical
-        page.alignment = .leading
-        page.spacing = 16
-        page.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
-        page.translatesAutoresizingMaskIntoConstraints = false
-        pageStack = page
-        root.addSubview(page)
+        let top = NSStackView()
+        top.orientation = .vertical
+        top.alignment = .leading
+        top.spacing = 16
+        top.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 0, right: 24)
+        top.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(top)
         NSLayoutConstraint.activate([
-            page.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            page.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            page.topAnchor.constraint(equalTo: root.topAnchor),
+            top.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            top.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            top.topAnchor.constraint(equalTo: root.topAnchor),
         ])
 
-        page.addArrangedSubview(buildHeader())
+        top.addArrangedSubview(buildHeader())
 
         let usbIDs = scanUSBIDs()
         let showSensor = usbIDs.contains { Self.sensorTabIDs.contains($0) }
@@ -424,78 +429,82 @@ class HackTouchIDPane: NSPreferencePane {
         let seg = NSSegmentedControl(labels: labels, trackingMode: .selectOne,
                                      target: self, action: #selector(pageChanged(_:)))
         seg.selectedSegment = 0
-        page.addArrangedSubview(seg)
-        seg.centerXAnchor.constraint(equalTo: page.centerXAnchor).isActive = true
+        top.addArrangedSubview(seg)
+        seg.centerXAnchor.constraint(equalTo: top.centerXAnchor).isActive = true
 
         let general = buildGeneralPage()
         let fingersView = buildFingersPage()
-        fingersView.isHidden = true
         let sensorView = buildSensorPage()
-        sensorView.isHidden = true
         let prefs = buildPreferencesPage()
-        prefs.isHidden = true
-        for v in [general, fingersView, sensorView, prefs] {
-            page.addArrangedSubview(v)
-            fillWidth(v, of: page)
-        }
         generalPage = general
         fingersPage = fingersView
         sensorPage = sensorView
         prefsPage = prefs
-        tabPages = showSensor ? [general, fingersView, sensorView, prefs]
-                              : [general, fingersView, prefs]
+
+        let contents: [NSView] = showSensor ? [general, fingersView, sensorView, prefs]
+                                            : [general, fingersView, prefs]
+        var scrollers: [NSView?] = []
+        for (i, content) in contents.enumerated() {
+            let sv = scrollingPage(content)
+            root.addSubview(sv)
+            NSLayoutConstraint.activate([
+                sv.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+                sv.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+                sv.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 12),
+                sv.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            ])
+            sv.isHidden = i != 0
+            scrollers.append(sv)
+        }
+        tabPages = scrollers
 
         self.mainView = root
         mainViewDidLoad()
-        scheduleContentHeightUpdate()
         return root
     }
 
-    /// The pane's view has a fixed frame height, and System Settings only scrolls as far as that
-    /// height, so rows past it were cut off (the last row of the General tab after the sudo/su
-    /// row was added). Size the view to the content instead, never smaller than the default.
-    private func scheduleContentHeightUpdate() {
-        DispatchQueue.main.async { [weak self] in self?.updateContentHeight() }
-    }
+    /// One tab: its content inside a scroll view whose document is flipped, so the content always
+    /// starts at the top and the width follows the pane.
+    private func scrollingPage(_ content: NSView) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
 
-    private func updateContentHeight() {
-        guard let page = pageStack else { return }
-        page.layoutSubtreeIfNeeded()
-        let wanted = max(640, page.fittingSize.height + 8)
-        let current = mainView.frame.size
-        if abs(current.height - wanted) > 0.5 {
-            mainView.setFrameSize(NSSize(width: current.width, height: wanted))
-        }
-    }
+        let doc = FlippedView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = doc
+        content.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(content)
 
-    /// System Settings keeps the old scroll offset when the content height changes (opening the
-    /// pane, or switching between a long tab and a short one), so the pane opened half way down or
-    /// at the bottom. Put the view back at the top.
-    private func scrollToTop() {
-        let view: NSView = mainView
-        guard let scroll = view.enclosingScrollView, let doc = scroll.documentView else { return }
         let clip = scroll.contentView
-        // Where the pane's own view sits inside the scroll view's document, so this works whether
-        // the document is the pane view itself or a wrapper around it.
-        let rect = view.convert(view.bounds, to: doc)
-        let y = doc.isFlipped ? rect.minY : rect.maxY - clip.bounds.height
-        clip.scroll(to: NSPoint(x: 0, y: y))
-        scroll.reflectScrolledClipView(clip)
+        NSLayoutConstraint.activate([
+            doc.topAnchor.constraint(equalTo: clip.topAnchor),
+            doc.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            doc.trailingAnchor.constraint(equalTo: clip.trailingAnchor),
+            content.topAnchor.constraint(equalTo: doc.topAnchor, constant: 4),
+            content.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 24),
+            content.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -24),
+            content.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -20),
+        ])
+        return scroll
     }
 
-    /// Top of the pane after the layout has settled, and once more in case System Settings
-    /// restores its own offset after the pane loads.
-    private func scheduleScrollToTop() {
-        DispatchQueue.main.async { [weak self] in
-            self?.updateContentHeight()
-            self?.scrollToTop()
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.scrollToTop() }
+    private func scrollToTop(_ view: NSView?) {
+        guard let scroll = view as? NSScrollView else { return }
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     @objc private func pageChanged(_ sender: NSSegmentedControl) {
-        for (i, p) in tabPages.enumerated() { p?.isHidden = i != sender.selectedSegment }
-        scheduleScrollToTop()
+        for (i, p) in tabPages.enumerated() {
+            let show = i == sender.selectedSegment
+            p?.isHidden = !show
+            if show { scrollToTop(p) }
+        }
     }
 
     override func mainViewDidLoad() {
@@ -525,7 +534,7 @@ class HackTouchIDPane: NSPreferencePane {
         }
         postRequest(Notify.requestState)
         refreshAll()
-        scheduleScrollToTop()
+        for p in tabPages where p?.isHidden == false { scrollToTop(p) }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.refreshAll() }
     }
 
@@ -1434,7 +1443,6 @@ class HackTouchIDPane: NSPreferencePane {
         lockSwipeHint.stringValue = touchLockAvailable()
             ? "Touch the sensor with an enrolled finger to lock the screen (Control-Command-Q). Lift your finger right after unlocking."
             : "Arm the sensor and lock the screen with a swipe (Control-Command-Q)."
-        scheduleContentHeightUpdate()
     }
 
     private func currentThreshold() -> Int {
