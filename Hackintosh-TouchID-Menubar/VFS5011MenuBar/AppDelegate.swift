@@ -150,6 +150,13 @@ enum VFS5011Notification {
     static let requestState     = "\(prefix).request_state_announce"
     static let requestLockswipeEnable  = "\(prefix).request_lockswipe_enable"
     static let requestLockswipeDisable = "\(prefix).request_lockswipe_disable"
+
+    // Preference pane <-> this app only (the daemon is not involved): the pane asks, this app
+    // changes its own setting and confirms, the same pattern as the switches above.
+    static let requestCardOverPasswordEnable  = "\(prefix).request_card_over_password_enable"
+    static let requestCardOverPasswordDisable = "\(prefix).request_card_over_password_disable"
+    static let cardOverPasswordEnabled        = "\(prefix).card_over_password_enabled"
+    static let cardOverPasswordDisabled       = "\(prefix).card_over_password_disabled"
 }
 
 // MARK: - macOS version helpers
@@ -625,10 +632,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 
     @objc private func toggleCardOverPasswordTapped(_ sender: NSMenuItem) {
-        let on = !AuthOverlay.cardOverPassword
+        setCardOverPassword(!AuthOverlay.cardOverPassword)
+    }
+
+    // One place for the menu item and the preference pane: save, update the menu check mark,
+    // move a card that is already up, and tell the pane.
+    private func setCardOverPassword(_ on: Bool) {
         UserDefaults.standard.set(on, forKey: AuthOverlay.cardOverPasswordKey)
-        sender.state = on ? .on : .off
-        authOverlay.reassertWaiting() // move a card that is already up
+        statusItem.menu?.item(withTag: 103)?.state = on ? .on : .off
+        authOverlay.reassertWaiting()
+        announceCardOverPassword()
+    }
+
+    private func announceCardOverPassword() {
+        postDistributedNotification(AuthOverlay.cardOverPassword
+            ? VFS5011Notification.cardOverPasswordEnabled
+            : VFS5011Notification.cardOverPasswordDisabled)
     }
 
     @objc private func quitTapped() {
@@ -947,6 +966,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             VFS5011Notification.scanningDisabled,
             VFS5011Notification.lockswipeEnabled,
             VFS5011Notification.lockswipeDisabled,
+            // From the preference pane
+            VFS5011Notification.requestCardOverPasswordEnable,
+            VFS5011Notification.requestCardOverPasswordDisable,
+            VFS5011Notification.requestState, // the pane asks every app to announce its state
         ]
 
         for name in names {
@@ -1038,6 +1061,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             guard let self = self else { return }
 
             switch name {
+            case VFS5011Notification.requestCardOverPasswordEnable:
+                self.setCardOverPassword(true)
+
+            case VFS5011Notification.requestCardOverPasswordDisable:
+                self.setCardOverPassword(false)
+
+            case VFS5011Notification.requestState:
+                self.announceCardOverPassword()
+
             case VFS5011Notification.swipeRequested:
                 self.pendingCancel?.cancel()
                 if let t = self.lastAuthEnd, Date().timeIntervalSince(t) < self.rearmGraceSeconds {
