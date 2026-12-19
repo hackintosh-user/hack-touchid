@@ -272,6 +272,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         ) { [weak self] _ in
             guard let self = self, self.authEpisodeStartedLocked else { return }
             self.authEpisodeOpen = false // keep authEpisodeStartedLocked: a late "cancelled" must stay quiet
+            self.authOverlay.onLockScreen = false
             self.authOverlay.hideWaiting()
         }
 
@@ -460,6 +461,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             menu.addItem(lockItem)
         }
 
+        // Lock screen only: put the card over the password field instead of under the menu bar
+        // (where it covers the date). Off by default.
+        let passItem = NSMenuItem(
+            title: "Show Card Over Password Field",
+            action: #selector(toggleCardOverPasswordTapped),
+            keyEquivalent: ""
+        )
+        passItem.target = self
+        passItem.tag = 103
+        passItem.state = AuthOverlay.cardOverPassword ? .on : .off
+        menu.addItem(passItem)
+
         menu.addItem(NSMenuItem.separator())
 
         let versionItem = NSMenuItem(title: MacOSInfo.reportedVersionLine, action: nil, keyEquivalent: "")
@@ -609,6 +622,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             postDistributedNotification(VFS5011Notification.requestLockswipeEnable)
         }
         // Same rule as scanning: the menu follows the daemon's confirmation.
+    }
+
+    @objc private func toggleCardOverPasswordTapped(_ sender: NSMenuItem) {
+        let on = !AuthOverlay.cardOverPassword
+        UserDefaults.standard.set(on, forKey: AuthOverlay.cardOverPasswordKey)
+        sender.state = on ? .on : .off
+        authOverlay.reassertWaiting() // move a card that is already up
     }
 
     @objc private func quitTapped() {
@@ -1029,6 +1049,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                 self.authEpisodeStartedLocked = self.isScreenLocked()
                 // On the lock screen the Waiting card stays until unlock, cancel or lockout.
                 self.authOverlay.waitingIsSticky = self.authEpisodeStartedLocked
+                self.authOverlay.onLockScreen = self.authEpisodeStartedLocked
                 self.showAuth(.waiting)
 
             case VFS5011Notification.swipeSuccess:
@@ -1380,6 +1401,17 @@ final class AuthOverlay {
     var waitingIsSticky = false
     private var currentKind: AuthOverlayKind?
 
+    // Lock screen placement: when on (menu bar toggle), cards sit over the password field instead
+    // of the top middle, which covers the date. Only applies while the screen is locked.
+    // Tune the height with: defaults write com.vfs5011.hackintosh.menubar OverlayPasswordYFraction -float 0.0978
+    static let cardOverPasswordKey = "OverlayOverPassword"
+    static var cardOverPassword: Bool { UserDefaults.standard.bool(forKey: cardOverPasswordKey) }
+    static var passwordFieldYFraction: CGFloat {
+        let v = UserDefaults.standard.double(forKey: "OverlayPasswordYFraction")
+        return v > 0 ? CGFloat(v) : 0.0978 // field centre, as a share of the screen height from the bottom
+    }
+    var onLockScreen = false
+
     // EXPERIMENT: try to draw the card above the lock screen. Off by default; turn on with
     //   defaults write com.vfs5011.hackintosh.menubar OverlayOnLockScreen -bool YES
     // then quit and relaunch the menu bar app. macOS may still hide it there.
@@ -1463,8 +1495,12 @@ final class AuthOverlay {
         // Top middle of the screen that has the menu bar, just under it.
         let screen = NSScreen.screens.first ?? NSScreen.main
         let area = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let x = area.midX - size.width / 2
-        let y = area.maxY - size.height - 10
+        var x = area.midX - size.width / 2
+        var y = area.maxY - size.height - 10
+        if AuthOverlay.cardOverPassword && onLockScreen, let full = screen?.frame {
+            x = full.midX - size.width / 2
+            y = full.minY + full.height * AuthOverlay.passwordFieldYFraction - size.height / 2
+        }
         let wasVisible = panel.isVisible && panel.alphaValue > 0.01
         panel.setFrame(NSRect(x: x, y: wasVisible ? y : y + 8, width: size.width, height: size.height), display: true)
         if !wasVisible { panel.alphaValue = 0 }
