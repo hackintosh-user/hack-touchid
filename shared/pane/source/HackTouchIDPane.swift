@@ -68,7 +68,6 @@ private enum Links {
     static let releases = "https://github.com/hackintosh-user/hack-touchid/releases"
     static let issues = "https://github.com/hackintosh-user/hack-touchid/issues"
     static let rawBase = "https://raw.githubusercontent.com/hackintosh-user/hack-touchid"
-    static let releasesAPI = "https://api.github.com/repos/hackintosh-user/hack-touchid/releases?per_page=30"
 }
 
 private let thresholdChoices = [20, 25, 30, 35, 40]
@@ -206,17 +205,8 @@ private struct VersionInfo {
     }
 
     var display: String {
-        "v\(version)" + (build.isEmpty ? "" : " (\(build))") + (branch.isEmpty ? "" : ", \(branch)")
+        "v\(version)" + (build.isEmpty ? "" : " (\(build))")
     }
-}
-
-private func semver(_ s: String) -> [Int]? {
-    let t = s.hasPrefix("v") || s.hasPrefix("V") ? String(s.dropFirst()) : s
-    let parts = t.split(separator: ".").prefix(3).map { Int($0.prefix(while: { $0.isNumber })) }
-    guard !parts.isEmpty, parts.allSatisfy({ $0 != nil }) else { return nil }
-    var out = parts.compactMap { $0 }
-    while out.count < 3 { out.append(0) }
-    return out
 }
 
 /// Downloads through /usr/bin/curl: it behaves the same inside System Settings as in Terminal,
@@ -240,11 +230,7 @@ private func fetchText(_ url: String, github: Bool = false) -> String? {
 private final class UpdateResults {
     var installedClient: VersionInfo?
     var remoteClient: VersionInfo?
-    var installedMenubar: String?
-    var latestMenubarTag: String?
-    var latestMenubarURL: String?
     var clientChecked = false
-    var menubarChecked = false
 }
 
 private struct FingerRow {
@@ -307,7 +293,6 @@ class HackTouchIDPane: NSPreferencePane {
     // Updates tab state
     private var updatesChecked = false
     private var updatesBusy = false
-    private var menubarReleaseURL: String?
     private let updatesStatus = label("Not checked yet.", secondary: true)
     private let updatesCheckButton = NSButton(title: "Check for Updates", target: nil, action: nil)
     private let updatesSpinner = NSProgressIndicator()
@@ -316,10 +301,7 @@ class HackTouchIDPane: NSPreferencePane {
     private let clientLatestValue = label("")
     private let clientState = label("", secondary: true)
     private let clientUpdateButton = NSButton(title: "Update Client", target: nil, action: nil)
-    private let menubarInstalledValue = label("")
-    private let menubarLatestValue = label("")
-    private let menubarState = label("", secondary: true)
-    private let menubarDownloadButton = NSButton(title: "Download", target: nil, action: nil)
+    private let clientBranchValue = label("")
 
     // Fingerprints tab state
     private var fingers: [FingerRow] = []
@@ -1170,29 +1152,21 @@ class HackTouchIDPane: NSPreferencePane {
         clientUpdateButton.target = self
         clientUpdateButton.action = #selector(updateClientTapped)
         clientUpdateButton.isEnabled = false
-        for f in [clientInstalledValue, clientLatestValue, menubarInstalledValue, menubarLatestValue] { f.alignment = .right }
+        for f in [clientInstalledValue, clientLatestValue, clientBranchValue] { f.alignment = .right }
         let clientGroup = group("Client", rows: [
+            settingRow("Branch", control: clientBranchValue),
             settingRow("Installed", control: clientInstalledValue),
             settingRow("Latest", control: clientLatestValue),
             settingRow("Update", subtitle: clientState, control: clientUpdateButton),
         ])
 
-        menubarDownloadButton.target = self
-        menubarDownloadButton.action = #selector(downloadMenubarTapped)
-        menubarDownloadButton.isEnabled = false
-        let menubarGroup = group("Menu bar app", rows: [
-            settingRow("Installed", control: menubarInstalledValue),
-            settingRow("Latest release", control: menubarLatestValue),
-            settingRow("Update", subtitle: menubarState, control: menubarDownloadButton),
-        ])
-
         let note = label("Update Client opens Terminal and runs the client's own updater, which asks for your "
-                         + "password there. The menu bar app update opens its GitHub release page.", secondary: true)
+                         + "password there.", secondary: true)
         note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         note.preferredMaxLayoutWidth = 560
 
-        for v in [top, clientGroup, menubarGroup, note] { page.addArrangedSubview(v) }
-        for v in [top, clientGroup, menubarGroup] { fillWidth(v, of: page) }
+        for v in [top, clientGroup, note] { page.addArrangedSubview(v) }
+        for v in [top, clientGroup] { fillWidth(v, of: page) }
         return page
     }
 
@@ -1204,12 +1178,6 @@ class HackTouchIDPane: NSPreferencePane {
         let dir = (real as NSString).deletingLastPathComponent
         guard let text = readSmallFile(dir + "/VERSION.txt") else { return nil }
         return VersionInfo(text: text)
-    }
-
-    private func installedMenubarVersion() -> String? {
-        guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.vfs5011.hackintosh.menubar" }),
-              let url = app.bundleURL else { return nil }
-        return Bundle(url: url)?.infoDictionary?["CFBundleShortVersionString"] as? String
     }
 
     private func checkForUpdates() {
@@ -1224,7 +1192,6 @@ class HackTouchIDPane: NSPreferencePane {
 
         let results = UpdateResults()
         results.installedClient = readInstalledClient()
-        results.installedMenubar = installedMenubarVersion()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             // Client: the branch to compare against comes from the installed VERSION.txt.
@@ -1232,24 +1199,6 @@ class HackTouchIDPane: NSPreferencePane {
                let text = fetchText("\(Links.rawBase)/\(local.branch)/VERSION.txt") {
                 results.remoteClient = VersionInfo(text: text)
                 results.clientChecked = results.remoteClient != nil
-            }
-            // Menu bar app: the newest release whose title says "menubar".
-            if let text = fetchText(Links.releasesAPI, github: true),
-               let data = text.data(using: .utf8),
-               let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-                results.menubarChecked = true
-                var best: (code: [Int], tagName: String, url: String)?
-                for r in list {
-                    if (r["draft"] as? Bool) == true { continue }
-                    let name = (r["name"] as? String) ?? ""
-                    let tag = (r["tag_name"] as? String) ?? ""
-                    let lower = (name + " " + tag).lowercased()
-                    guard lower.contains("menubar") || lower.contains("menu bar"),
-                          let v = semver(tag), let url = r["html_url"] as? String else { continue }
-                    if best == nil || best!.code.lexicographicallyPrecedes(v) { best = (v, tag, url) }
-                }
-                results.latestMenubarTag = best?.tagName
-                results.latestMenubarURL = best?.url
             }
             DispatchQueue.main.async {
                 // Keep the wheel up for at least 0.8 s, so a fast answer does not just flash.
@@ -1270,6 +1219,7 @@ class HackTouchIDPane: NSPreferencePane {
 
         // Client
         clientInstalledValue.stringValue = r.installedClient?.display ?? "Not installed"
+        clientBranchValue.stringValue = r.installedClient.flatMap { $0.branch.isEmpty ? nil : $0.branch } ?? "Unknown"
         clientUpdateButton.isEnabled = false
         if let local = r.installedClient, let remote = r.remoteClient {
             clientLatestValue.stringValue = remote.display
@@ -1286,32 +1236,8 @@ class HackTouchIDPane: NSPreferencePane {
                 : "Could not check. Are you online?"
         }
 
-        // Menu bar app
-        menubarInstalledValue.stringValue = r.installedMenubar.map { "v\($0)" } ?? "Not running"
-        menubarDownloadButton.isEnabled = false
-        menubarReleaseURL = r.latestMenubarURL
-        if let tag = r.latestMenubarTag, let latest = semver(tag) {
-            menubarLatestValue.stringValue = tag
-            if let installed = r.installedMenubar.flatMap({ semver($0) }) {
-                if installed.lexicographicallyPrecedes(latest) {
-                    menubarState.stringValue = "A newer release is available."
-                    menubarDownloadButton.isEnabled = true
-                } else {
-                    menubarState.stringValue = "Up to date."
-                }
-            } else {
-                menubarState.stringValue = "Start the menu bar app to compare. The latest release is on GitHub."
-                menubarDownloadButton.isEnabled = true
-            }
-        } else {
-            menubarLatestValue.stringValue = "Unknown"
-            menubarState.stringValue = r.menubarChecked ? "No menu bar release found." : "Could not check. Are you online?"
-        }
-
-        let clientNew = clientUpdateButton.isEnabled
-        let menubarNew = menubarDownloadButton.isEnabled && r.installedMenubar != nil
-        updatesStatus.stringValue = (clientNew || menubarNew) ? "Updates are available." : "Everything is up to date."
-        if !r.clientChecked && !r.menubarChecked { updatesStatus.stringValue = "Could not reach GitHub." }
+        updatesStatus.stringValue = clientUpdateButton.isEnabled ? "An update is available." : "Everything is up to date."
+        if !r.clientChecked { updatesStatus.stringValue = "Could not reach GitHub." }
     }
 
     /// Same approach as the menu bar app: a small .command file opened with the default
@@ -1339,10 +1265,6 @@ class HackTouchIDPane: NSPreferencePane {
         } catch {
             NSSound.beep()
         }
-    }
-
-    @objc private func downloadMenubarTapped() {
-        open(menubarReleaseURL ?? Links.releases)
     }
 
     // MARK: About page
