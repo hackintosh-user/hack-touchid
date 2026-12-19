@@ -1173,6 +1173,14 @@ enum AuthOverlayKind {
 final class AuthCardView: NSView {
     var onClose: (() -> Void)?
     private let kind: AuthOverlayKind
+    // Size multiplier: 1 normally, smaller for the card over the lock screen password field.
+    private let s: CGFloat
+
+    // Compact size on the lock screen. Tune with: defaults write <app id> OverlayCompactScale -float 0.8
+    static var compactScale: CGFloat {
+        let v = UserDefaults.standard.double(forKey: "OverlayCompactScale")
+        return v >= 0.5 && v <= 1 ? CGFloat(v) : 0.8
+    }
 
     private static let singleLineHeight: CGFloat = 52
     private static let twoLineHeight: CGFloat = 84
@@ -1181,10 +1189,12 @@ final class AuthCardView: NSView {
     private static var glassAllowed: Bool {
         (UserDefaults.standard.object(forKey: "OverlayGlass") as? Bool) ?? true
     }
-    private static func titleFont(twoLine: Bool) -> NSFont {
-        NSFont.systemFont(ofSize: twoLine ? 15 : 14, weight: .semibold)
+    private static func titleFont(twoLine: Bool, s: CGFloat) -> NSFont {
+        NSFont.systemFont(ofSize: (twoLine ? 15 : 14) * s, weight: .semibold)
     }
-    private static let subtitleFont = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+    private static func subtitleFont(s: CGFloat) -> NSFont {
+        NSFont.systemFont(ofSize: 12.5 * s, weight: .regular)
+    }
 
     // Sets a property by name only if this macOS version has it, so a missing property can never crash.
     @discardableResult
@@ -1251,11 +1261,13 @@ final class AuthCardView: NSView {
         try? line.write(toFile: "/tmp/htid-overlay-style.log", atomically: true, encoding: .utf8)
     }
 
-    init(kind: AuthOverlayKind) {
+    init(kind: AuthOverlayKind, compact: Bool = false) {
         self.kind = kind
+        self.s = compact ? AuthCardView.compactScale : 1
         super.init(frame: .zero)
+        let s = self.s
         let twoLine = kind.subtitle != nil
-        let height = twoLine ? AuthCardView.twoLineHeight : AuthCardView.singleLineHeight
+        let height = (twoLine ? AuthCardView.twoLineHeight : AuthCardView.singleLineHeight) * s
 
         let (backdrop, host, style) = AuthCardView.makeBackdrop(radius: height / 2, tint: kind.tint)
         AuthCardView.logStyle(style, card: kind.title)
@@ -1271,7 +1283,7 @@ final class AuthCardView: NSView {
         let icon = NSImageView()
         icon.translatesAutoresizingMaskIntoConstraints = false
         if let img = NSImage(systemSymbolName: kind.symbol, accessibilityDescription: kind.title) {
-            let size = NSImage.SymbolConfiguration(pointSize: twoLine ? 26 : 21, weight: .medium)
+            let size = NSImage.SymbolConfiguration(pointSize: (twoLine ? 26 : 21) * s, weight: .medium)
             let color = NSImage.SymbolConfiguration(hierarchicalColor: kind.accent)
             icon.image = img.withSymbolConfiguration(size.applying(color))
         }
@@ -1280,7 +1292,7 @@ final class AuthCardView: NSView {
         let title = NSTextField(labelWithString: kind.title)
         title.translatesAutoresizingMaskIntoConstraints = false
         title.textColor = .labelColor
-        title.font = AuthCardView.titleFont(twoLine: twoLine)
+        title.font = AuthCardView.titleFont(twoLine: twoLine, s: s)
         title.lineBreakMode = .byTruncatingTail
 
         let stack = NSStackView(views: [title])
@@ -1291,15 +1303,15 @@ final class AuthCardView: NSView {
         if let sub = kind.subtitle {
             let subtitle = NSTextField(labelWithString: sub)
             subtitle.textColor = .secondaryLabelColor
-            subtitle.font = AuthCardView.subtitleFont
+            subtitle.font = AuthCardView.subtitleFont(s: s)
             stack.addArrangedSubview(subtitle)
         }
         host.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 18),
+            icon.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 18 * s),
             icon.centerYAnchor.constraint(equalTo: host.centerYAnchor),
-            stack.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12),
+            stack.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12 * s),
             stack.centerYAnchor.constraint(equalTo: host.centerYAnchor),
         ])
 
@@ -1312,14 +1324,14 @@ final class AuthCardView: NSView {
             close.contentTintColor = .secondaryLabelColor
             host.addSubview(close)
             NSLayoutConstraint.activate([
-                close.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -18),
+                close.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -18 * s),
                 close.centerYAnchor.constraint(equalTo: host.centerYAnchor),
                 close.widthAnchor.constraint(equalToConstant: 22),
                 close.heightAnchor.constraint(equalToConstant: 22),
                 stack.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor, constant: -10),
             ])
         } else {
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: host.trailingAnchor, constant: -22).isActive = true
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: host.trailingAnchor, constant: -22 * s).isActive = true
         }
 
         setAccessibilityElement(true)
@@ -1335,16 +1347,16 @@ final class AuthCardView: NSView {
     // short ones looking like the design.
     var preferredSize: NSSize {
         let twoLine = kind.subtitle != nil
-        var textW = (kind.title as NSString).size(withAttributes: [.font: AuthCardView.titleFont(twoLine: twoLine)]).width
+        var textW = (kind.title as NSString).size(withAttributes: [.font: AuthCardView.titleFont(twoLine: twoLine, s: s)]).width
         if let sub = kind.subtitle {
-            let subW = (sub as NSString).size(withAttributes: [.font: AuthCardView.subtitleFont]).width
+            let subW = (sub as NSString).size(withAttributes: [.font: AuthCardView.subtitleFont(s: s)]).width
             textW = max(textW, subW)
         }
-        let iconW: CGFloat = twoLine ? 30 : 24
-        let closeW: CGFloat = twoLine ? 32 : 0
-        let width = ceil(18 + iconW + 12 + textW + 22 + closeW)
-        return twoLine ? NSSize(width: max(290, width), height: AuthCardView.twoLineHeight)
-                       : NSSize(width: max(240, width), height: AuthCardView.singleLineHeight)
+        let iconW: CGFloat = (twoLine ? 30 : 24) * s
+        let closeW: CGFloat = (twoLine ? 32 : 0) * s
+        let width = ceil(18 * s + iconW + 12 * s + textW + 22 * s + closeW)
+        return twoLine ? NSSize(width: max(290 * s, width), height: AuthCardView.twoLineHeight * s)
+                       : NSSize(width: max(240 * s, width), height: AuthCardView.singleLineHeight * s)
     }
 }
 
@@ -1403,12 +1415,12 @@ final class AuthOverlay {
 
     // Lock screen placement: when on (menu bar toggle), cards sit over the password field instead
     // of the top middle, which covers the date. Only applies while the screen is locked.
-    // Tune the height with: defaults write com.vfs5011.hackintosh.menubar OverlayPasswordYFraction -float 0.0978
+    // Tune the height with: defaults write com.vfs5011.hackintosh.menubar OverlayPasswordYFraction -float 0.088
     static let cardOverPasswordKey = "OverlayOverPassword"
     static var cardOverPassword: Bool { UserDefaults.standard.bool(forKey: cardOverPasswordKey) }
     static var passwordFieldYFraction: CGFloat {
         let v = UserDefaults.standard.double(forKey: "OverlayPasswordYFraction")
-        return v > 0 ? CGFloat(v) : 0.0978 // field centre, as a share of the screen height from the bottom
+        return v > 0 ? CGFloat(v) : 0.088 // field centre, as a share of the screen height from the bottom
     }
     var onLockScreen = false
 
@@ -1484,7 +1496,8 @@ final class AuthOverlay {
         self.panel = panel
 
         currentKind = kind
-        let card = AuthCardView(kind: kind)
+        let overPassword = AuthOverlay.cardOverPassword && onLockScreen
+        let card = AuthCardView(kind: kind, compact: overPassword)
         card.onClose = { [weak self] in self?.dismiss() }
         let size = card.preferredSize
         card.frame = NSRect(origin: .zero, size: size)
@@ -1497,7 +1510,7 @@ final class AuthOverlay {
         let area = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         var x = area.midX - size.width / 2
         var y = area.maxY - size.height - 10
-        if AuthOverlay.cardOverPassword && onLockScreen, let full = screen?.frame {
+        if overPassword, let full = screen?.frame {
             x = full.midX - size.width / 2
             y = full.minY + full.height * AuthOverlay.passwordFieldYFraction - size.height / 2
         }
