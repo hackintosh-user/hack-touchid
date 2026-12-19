@@ -468,9 +468,33 @@ class HackTouchIDPane: NSPreferencePane {
         }
     }
 
+    /// System Settings keeps the old scroll offset when the content height changes (opening the
+    /// pane, or switching between a long tab and a short one), so the pane opened half way down or
+    /// at the bottom. Put the view back at the top.
+    private func scrollToTop() {
+        guard let view = mainView, let scroll = view.enclosingScrollView, let doc = scroll.documentView else { return }
+        let clip = scroll.contentView
+        // Where the pane's own view sits inside the scroll view's document, so this works whether
+        // the document is the pane view itself or a wrapper around it.
+        let rect = view.convert(view.bounds, to: doc)
+        let y = doc.isFlipped ? rect.minY : rect.maxY - clip.bounds.height
+        clip.scroll(to: NSPoint(x: 0, y: y))
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    /// Top of the pane after the layout has settled, and once more in case System Settings
+    /// restores its own offset after the pane loads.
+    private func scheduleScrollToTop() {
+        DispatchQueue.main.async { [weak self] in
+            self?.updateContentHeight()
+            self?.scrollToTop()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.scrollToTop() }
+    }
+
     @objc private func pageChanged(_ sender: NSSegmentedControl) {
         for (i, p) in tabPages.enumerated() { p?.isHidden = i != sender.selectedSegment }
-        scheduleContentHeightUpdate()
+        scheduleScrollToTop()
     }
 
     override func mainViewDidLoad() {
@@ -500,6 +524,7 @@ class HackTouchIDPane: NSPreferencePane {
         }
         postRequest(Notify.requestState)
         refreshAll()
+        scheduleScrollToTop()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.refreshAll() }
     }
 
