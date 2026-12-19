@@ -38,6 +38,16 @@ private enum Notify {
     static let soundsEnabled = "\(prefix).sounds_enabled"
     static let soundsDisabled = "\(prefix).sounds_disabled"
     static let thresholdChanged = "\(prefix).threshold_changed"
+    // Menu bar app only (it draws the cards): the pane asks, the app confirms.
+    static let requestCardOverPasswordEnable = "\(prefix).request_card_over_password_enable"
+    static let requestCardOverPasswordDisable = "\(prefix).request_card_over_password_disable"
+    static let cardOverPasswordEnabled = "\(prefix).card_over_password_enabled"
+    static let cardOverPasswordDisabled = "\(prefix).card_over_password_disabled"
+}
+
+private enum MenubarApp {
+    static let bundleID = "com.vfs5011.hackintosh.menubar"
+    static let cardOverPasswordKey = "OverlayOverPassword"
 }
 
 private enum Paths {
@@ -281,11 +291,13 @@ class HackTouchIDPane: NSPreferencePane {
     private let pamHint = label("", secondary: true)
     private let soundsSwitch = NSSwitch()
     private let soundsHint = label("", secondary: true)
+    private let cardsSwitch = NSSwitch()
+    private let cardsHint = label("", secondary: true)
+    private var cardsOverPassword = false // confirmed by the menu bar app, which owns the setting
     private var tahoeBox: NSView?
     private var generalPage: NSView?
-    private var aboutPage: NSView?
     private var fingersPage: NSView?
-    private var updatesPage: NSView?
+    private var prefsPage: NSView?
 
     // Updates tab state
     private var updatesChecked = false
@@ -330,7 +342,6 @@ class HackTouchIDPane: NSPreferencePane {
     // Tabs actually offered in the segmented control (Sensor only when needed)
     private var tabPages: [NSView?] = []
     private var pageStack: NSStackView?
-    private var updatesTabIndex = -1
 
     private var refreshTimer: Timer?
     private var observers: [NSObjectProtocol] = []
@@ -409,8 +420,7 @@ class HackTouchIDPane: NSPreferencePane {
         sensorValue.stringValue = sensorSummary(usbIDs)
         var labels = ["General", "Fingerprints"]
         if showSensor { labels.append("Sensor") }
-        updatesTabIndex = labels.count
-        labels += ["Updates", "About"]
+        labels.append("Preferences")
         let seg = NSSegmentedControl(labels: labels, trackingMode: .selectOne,
                                      target: self, action: #selector(pageChanged(_:)))
         seg.selectedSegment = 0
@@ -422,21 +432,18 @@ class HackTouchIDPane: NSPreferencePane {
         fingersView.isHidden = true
         let sensorView = buildSensorPage()
         sensorView.isHidden = true
-        let updatesView = buildUpdatesPage()
-        updatesView.isHidden = true
-        let about = buildAboutPage()
-        about.isHidden = true
-        for v in [general, fingersView, sensorView, updatesView, about] {
+        let prefs = buildPreferencesPage()
+        prefs.isHidden = true
+        for v in [general, fingersView, sensorView, prefs] {
             page.addArrangedSubview(v)
             fillWidth(v, of: page)
         }
         generalPage = general
         fingersPage = fingersView
         sensorPage = sensorView
-        updatesPage = updatesView
-        aboutPage = about
-        tabPages = showSensor ? [general, fingersView, sensorView, updatesView, about]
-                              : [general, fingersView, updatesView, about]
+        prefsPage = prefs
+        tabPages = showSensor ? [general, fingersView, sensorView, prefs]
+                              : [general, fingersView, prefs]
 
         self.mainView = root
         mainViewDidLoad()
@@ -463,7 +470,6 @@ class HackTouchIDPane: NSPreferencePane {
 
     @objc private func pageChanged(_ sender: NSSegmentedControl) {
         for (i, p) in tabPages.enumerated() { p?.isHidden = i != sender.selectedSegment }
-        if sender.selectedSegment == updatesTabIndex && !updatesChecked { checkForUpdates() }
         scheduleContentHeightUpdate()
     }
 
@@ -478,9 +484,16 @@ class HackTouchIDPane: NSPreferencePane {
         let names = [Notify.scanningEnabled, Notify.scanningDisabled,
                      Notify.lockSwipeEnabled, Notify.lockSwipeDisabled,
                      Notify.pamEnabled, Notify.pamDisabled,
-                     Notify.soundsEnabled, Notify.soundsDisabled, Notify.thresholdChanged]
+                     Notify.soundsEnabled, Notify.soundsDisabled, Notify.thresholdChanged,
+                     Notify.cardOverPasswordEnabled, Notify.cardOverPasswordDisabled]
+        // Last saved value, in case the menu bar app is not there to answer.
+        let saved = CFPreferencesCopyAppValue(MenubarApp.cardOverPasswordKey as CFString,
+                                              MenubarApp.bundleID as CFString)
+        cardsOverPassword = (saved as? Bool) ?? false
         for n in names {
-            let token = center.addObserver(forName: NSNotification.Name(n), object: nil, queue: .main) { [weak self] _ in
+            let token = center.addObserver(forName: NSNotification.Name(n), object: nil, queue: .main) { [weak self] note in
+                if note.name.rawValue == Notify.cardOverPasswordEnabled { self?.cardsOverPassword = true }
+                if note.name.rawValue == Notify.cardOverPasswordDisabled { self?.cardsOverPassword = false }
                 self?.refreshAll()
             }
             observers.append(token)
@@ -607,9 +620,42 @@ class HackTouchIDPane: NSPreferencePane {
         return header
     }
 
-    // MARK: General page
+    // MARK: General page (status, updates, about)
 
     private func buildGeneralPage() -> NSView {
+        let page = NSStackView()
+        page.orientation = .vertical
+        page.alignment = .leading
+        page.spacing = 16
+
+        for f in [daemonValue, clientValue, menubarValue, sensorValue] { f.alignment = .right }
+        let statusGroup = group("Status", rows: [
+            settingRow("Daemon", control: daemonValue),
+            settingRow("Client", control: clientValue),
+            settingRow("Menu bar app", control: menubarValue),
+            settingRow("Sensor", control: sensorValue),
+        ])
+
+        let openClient = NSButton(title: "Open Client", target: self, action: #selector(openClientTapped))
+        let openNotif = NSButton(title: "Open Notification Settings", target: self, action: #selector(openNotificationSettings))
+        let actionsGroup = group(nil, rows: [
+            settingRow("Client", control: openClient),
+            settingRow("Notifications", control: openNotif),
+        ])
+
+        let updatesView = buildUpdatesPage()
+        let aboutView = buildAboutPage()
+
+        for v in [statusGroup, actionsGroup, updatesView, aboutView] {
+            page.addArrangedSubview(v)
+            fillWidth(v, of: page)
+        }
+        return page
+    }
+
+    // MARK: Preferences page (switches and options)
+
+    private func buildPreferencesPage() -> NSView {
         let page = NSStackView()
         page.orientation = .vertical
         page.alignment = .leading
@@ -624,22 +670,8 @@ class HackTouchIDPane: NSPreferencePane {
         for v in thresholdChoices { thresholdPopup.addItem(withTitle: "\(v)") }
         thresholdPopup.target = self
         thresholdPopup.action = #selector(thresholdChanged)
-        for f in [daemonValue, clientValue, menubarValue, sensorValue] { f.alignment = .right }
-        let statusGroup = group("Status", rows: [
-            settingRow("Daemon", control: daemonValue),
-            settingRow("Client", control: clientValue),
-            settingRow("Menu bar app", control: menubarValue),
-            settingRow("Sensor", control: sensorValue),
-        ])
         let thresholdGroup = group(nil, rows: [
             settingRow("Match threshold", subtitle: thresholdHint, control: thresholdPopup),
-        ])
-
-        let openClient = NSButton(title: "Open Client", target: self, action: #selector(openClientTapped))
-        let openNotif = NSButton(title: "Open Notification Settings", target: self, action: #selector(openNotificationSettings))
-        let actionsGroup = group(nil, rows: [
-            settingRow("Client", control: openClient),
-            settingRow("Notifications", control: openNotif),
         ])
 
         pamSwitch.target = self
@@ -654,6 +686,12 @@ class HackTouchIDPane: NSPreferencePane {
             settingRow("Authentication sounds", subtitle: soundsHint, control: soundsSwitch),
         ])
 
+        cardsSwitch.target = self
+        cardsSwitch.action = #selector(cardsChanged)
+        let cardsGroup = group("Authentication cards", rows: [
+            settingRow("Card over the password field", subtitle: cardsHint, control: cardsSwitch),
+        ])
+
         lockSwipeSwitch.target = self
         lockSwipeSwitch.action = #selector(lockSwipeChanged)
         let touchLock = touchLockAvailable()
@@ -663,7 +701,7 @@ class HackTouchIDPane: NSPreferencePane {
         tahoeGroup.isHidden = macOSMajor() < 26 && !touchLock
         tahoeBox = tahoeGroup
 
-        for g in [authGroup, statusGroup, thresholdGroup, pamGroup, soundsGroup, actionsGroup, tahoeGroup] {
+        for g in [authGroup, thresholdGroup, pamGroup, soundsGroup, cardsGroup, tahoeGroup] {
             page.addArrangedSubview(g)
             fillWidth(g, of: page)
         }
@@ -1352,6 +1390,18 @@ class HackTouchIDPane: NSPreferencePane {
             soundsHint.stringValue = "Off. Fingerprint results are silent."
         }
 
+        // Authentication cards: the menu bar app owns this setting, so the switch needs it running.
+        let menubarRunning = NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == MenubarApp.bundleID }
+        cardsSwitch.isEnabled = menubarRunning
+        cardsSwitch.state = cardsOverPassword ? .on : .off
+        if !menubarRunning {
+            cardsHint.stringValue = "The menu bar app is not running. Start it to change this."
+        } else if cardsOverPassword {
+            cardsHint.stringValue = "On. On the lock screen the card sits over the password field."
+        } else {
+            cardsHint.stringValue = "Off. On the lock screen the card sits at the top, over the date."
+        }
+
         // Tahoe section
         tahoeBox?.isHidden = macOSMajor() < 26 && !touchLockAvailable()
         lockSwipeSwitch.state = fileExists(Paths.lockSwipeFlag) ? .on : .off
@@ -1399,6 +1449,11 @@ class HackTouchIDPane: NSPreferencePane {
 
     @objc private func soundsChanged() {
         postRequest(soundsSwitch.state == .on ? Notify.requestSoundsEnable : Notify.requestSoundsDisable)
+    }
+
+    @objc private func cardsChanged() {
+        cardsOverPassword = cardsSwitch.state == .on
+        postRequest(cardsSwitch.state == .on ? Notify.requestCardOverPasswordEnable : Notify.requestCardOverPasswordDisable)
     }
 
     @objc private func lockSwipeChanged() {
