@@ -286,7 +286,8 @@ class HackTouchIDPane: NSPreferencePane {
     private let pamHint = label("", secondary: true)
     private let soundsSwitch = NSSwitch()
     private let soundsHint = label("", secondary: true)
-    private let cardsSwitch = NSSwitch()
+    private let cardsSwitch = NSSegmentedControl(labels: ["Top", "Bottom"], trackingMode: .selectOne,
+                                                 target: nil, action: nil)
     private let cardsHint = label("", secondary: true)
     private var cardsOverPassword = false // confirmed by the menu bar app, which owns the setting
     private var tahoeBox: NSView?
@@ -716,7 +717,7 @@ class HackTouchIDPane: NSPreferencePane {
         cardsSwitch.target = self
         cardsSwitch.action = #selector(cardsChanged)
         let cardsGroup = group("Authentication cards", rows: [
-            settingRow("HackTouchID or Password field", subtitle: cardsHint, control: cardsSwitch),
+            settingRow("Card position", subtitle: cardsHint, control: cardsSwitch),
         ])
 
         lockSwipeSwitch.target = self
@@ -1363,13 +1364,13 @@ class HackTouchIDPane: NSPreferencePane {
         // Authentication cards: the menu bar app owns this setting, so the switch needs it running.
         let menubarRunning = NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == MenubarApp.bundleID }
         cardsSwitch.isEnabled = menubarRunning
-        cardsSwitch.state = cardsOverPassword ? .on : .off
+        cardsSwitch.selectedSegment = cardsOverPassword ? 1 : 0
         if !menubarRunning {
             cardsHint.stringValue = "The menu bar app is not running. Start it to change this."
         } else if cardsOverPassword {
-            cardsHint.stringValue = "On. Covers the lock screen password field until you press a key."
+            cardsHint.stringValue = "Bottom: over the lock screen password field until you press a key."
         } else {
-            cardsHint.stringValue = "Off. On the lock screen the card sits at the top, over the date."
+            cardsHint.stringValue = "Top: on the lock screen the card sits over the date."
         }
 
         // Tahoe section
@@ -1427,8 +1428,8 @@ class HackTouchIDPane: NSPreferencePane {
     }
 
     @objc private func cardsChanged() {
-        cardsOverPassword = cardsSwitch.state == .on
-        postRequest(cardsSwitch.state == .on ? Notify.requestCardOverPasswordEnable : Notify.requestCardOverPasswordDisable)
+        cardsOverPassword = cardsSwitch.selectedSegment == 1
+        postRequest(cardsOverPassword ? Notify.requestCardOverPasswordEnable : Notify.requestCardOverPasswordDisable)
     }
 
     @objc private func lockSwipeChanged() {
