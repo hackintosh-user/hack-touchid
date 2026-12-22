@@ -27,11 +27,14 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 - Build: new `goodix` and `cs9711` sensor families (libusb only). `./prep_and_build.sh --sensor goodix` and `--sensor cs9711` include the probes, other builds print a "rebuild with" hint. Both sensors are detected by the client, but Enroll, Verify and Deploy stay unavailable until a backend exists.
 - Client: the argument list passed through the sudo re-exec now has room for 40 entries (it was 32, which was close to full).
 - UPEK/AuthenTec TouchStrip (`147e:2016`): Enroll `[1]` and Verify `[2]` now work with this sensor. They use the same swipe capture, minutiae extraction and template volume as the VFS5011, on top of the capture backend a tester confirmed on real hardware. Deploy `[3]` (the lock screen service) is not available for UPEK yet and says so. The `[U]` Test Capture item stays for now.
-- Menu bar app: new menu item "Show Card Over Password Field" (off by default). On the lock screen the authentication card then sits over the password field, smaller (88%), instead of at the top where it covered the date. Everywhere else the card stays at the top. Hidden settings to tune it: `defaults write com.vfs5011.hackintosh.menubar OverlayCompactScale -float 0.88` and `OverlayPasswordYFraction -float 0.092`.
-- System Settings pane: new switch "Card over the password field" in the Preferences tab. It goes through the menu bar app (`request_card_over_password_enable` / `request_card_over_password_disable`, confirmed with `card_over_password_enabled` / `card_over_password_disabled`) because the app draws the cards, and it is greyed out while the menu bar app is not running.
 - System Settings pane: redesigned into tabs. General (status, updates, about), Fingerprints, Sensor (only with a Metallica or Prometheus sensor) and Preferences (all the switches). The pane has a fixed size and each tab scrolls inside its own scroll view, so every tab starts at the top (fixes blank space above the header and tabs opening scrolled down).
 - System Settings pane: Updates shows the client branch in its own "Branch" row and versions no longer include the branch name. The menu bar app update section is removed. In Status, Client shows the version only and a click shows the build number.
 - The pane and the menu bar app have to be rebuilt (the CI bots do it for the prebuilt copies).
+- Menu bar app: new option "Show Cards at the Bottom" (off by default). On the lock screen every authentication card then sits over the password field, and the waiting card reads "HackTouchID or Password". Clicks and the pointer pass through it.
+- Menu bar app: pressing a key on the lock screen hides the cards so the typed password is visible, and the Cancelled card no longer appears on the lock screen.
+- System Settings pane: new "Card position" control (Top or Bottom) in the Preferences tab.
+- Updater: "What's new" now shows the Unreleased entries on development branches instead of reporting that there are none.
+- PAM: the sudo and su prompt now reads "HackTouchID or Password (wait for the password prompt)", which fits both swipe and touch sensors.
 
 ---
 ## v2.0.2 | November 11th 2026
