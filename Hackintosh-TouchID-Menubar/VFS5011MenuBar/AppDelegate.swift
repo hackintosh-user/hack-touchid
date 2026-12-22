@@ -1548,12 +1548,19 @@ final class AuthOverlay {
         currentKind = kind
         keyTimer?.invalidate()
         keyTimer = nil
-        let bottomMode = AuthOverlay.cardOverPassword && onLockScreen
-        // The daemon types the password on a match, so success stays at the bottom regardless.
-        let atBottom = bottomMode && (kind == .success || !typedSinceFieldEmpty)
-        if kind == .waiting && bottomMode && !atBottom {
-            panel.orderOut(nil) // the user is typing: show the field
+        // Never a Cancelled card on the lock screen.
+        if kind == .cancelled && onLockScreen {
+            dismiss()
+            return
+        }
+        let atBottom = AuthOverlay.cardOverPassword && onLockScreen
+        // Once the user types, nothing covers the field. Success is exempt: the daemon itself
+        // types the password on a match.
+        if atBottom && kind != .success && typedSinceFieldEmpty {
+            panel.orderOut(nil)
             hideWork = nil
+            // The sensor is still listening: keep Waiting so it returns after a screen wake.
+            if kind != .waiting && !thenWaiting { currentKind = nil } else { currentKind = .waiting }
             return
         }
         let card = AuthCardView(kind: kind == .waiting && atBottom ? .field : kind, compact: atBottom)
