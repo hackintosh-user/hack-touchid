@@ -716,7 +716,7 @@ class HackTouchIDPane: NSPreferencePane {
         cardsSwitch.target = self
         cardsSwitch.action = #selector(cardsChanged)
         let cardsGroup = group("Authentication cards", rows: [
-            settingRow("Card over the password field", subtitle: cardsHint, control: cardsSwitch),
+            settingRow("HackTouchID or Password field", subtitle: cardsHint, control: cardsSwitch),
         ])
 
         lockSwipeSwitch.target = self
@@ -1367,7 +1367,7 @@ class HackTouchIDPane: NSPreferencePane {
         if !menubarRunning {
             cardsHint.stringValue = "The menu bar app is not running. Start it to change this."
         } else if cardsOverPassword {
-            cardsHint.stringValue = "On. On the lock screen the card sits over the password field."
+            cardsHint.stringValue = "On. Covers the lock screen password field until you press a key."
         } else {
             cardsHint.stringValue = "Off. On the lock screen the card sits at the top, over the date."
         }
