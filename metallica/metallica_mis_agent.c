@@ -1010,11 +1010,17 @@ static AXUIElementRef find_secure_text_field(AXUIElementRef element, int depth, 
     AXUIElementCopyAttributeValue(element, kAXSubroleAttribute, (CFTypeRef *)&subrole);
     bool is_secure = subrole && CFStringCompare(subrole, CFSTR("AXSecureTextField"), 0) == kCFCompareEqualTo;
     if (subrole) CFRelease(subrole);
+    bool is_list = false;
     if (!is_secure) {
         AXUIElementCopyAttributeValue(element, kAXRoleAttribute, (CFTypeRef *)&role);
         is_secure = role && CFStringCompare(role, CFSTR("AXSecureTextField"), 0) == kCFCompareEqualTo;
+        is_list = role && (CFStringCompare(role, CFSTR("AXOutline"), 0) == kCFCompareEqualTo
+                           || CFStringCompare(role, CFSTR("AXTable"), 0) == kCFCompareEqualTo);
         if (role) CFRelease(role);
     }
+    /* Never descend into sidebars or tables: asking for their children makes System Settings
+     * re-measure rows on every poll (sidebar scrollbar jitter, issue #33). */
+    if (is_list) return NULL;
     if (is_secure) {
         CFRetain(element);
         return element;
