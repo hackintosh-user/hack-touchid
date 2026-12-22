@@ -7170,7 +7170,7 @@ static void print_whats_new(const char *buf, const char *branch, const char *loc
     int local_code = parse_version_code(local_version);
     printf("\n%sWhat's new%s\n", VFSC_BCYAN, VFSC_RESET);
 
-    int printed = 0, sections_shown = 0, section_bullets = 0;
+    int printed = 0, sections_shown = 0, section_bullets = 0, skip_bullets = 0;
     bool in_section = false, show_section = false, same_version = false, truncated = false;
     const char *p = buf;
     while (*p && !truncated) {
@@ -7179,7 +7179,22 @@ static void print_whats_new(const char *buf, const char *branch, const char *loc
         size_t clen = len;
         if (clen > 0 && p[clen - 1] == '\r') clen--;
 
-        if (clen >= 4 && strncmp(p, "## v", 4) == 0) {
+        if (clen >= 13 && strncmp(p, "## Unreleased", 13) == 0) {
+            /* Development branches collect changes here, appended at the bottom, so show the
+             * LAST few bullets. */
+            int total = 0;
+            for (const char *q = eol ? eol + 1 : NULL; q && *q && strncmp(q, "## ", 3) != 0;
+                 q = strchr(q, '\n'), q = q ? q + 1 : NULL) {
+                if (strncmp(q, "- ", 2) == 0) total++;
+            }
+            skip_bullets = total > UPDATE_CL_BUILD_LINES ? total - UPDATE_CL_BUILD_LINES : 0;
+            in_section = show_section = true;
+            same_version = false;
+            section_bullets = 0;
+            print_changelog_line(p + 3, clen - 3, true);
+            sections_shown++;
+        } else if (clen >= 4 && strncmp(p, "## v", 4) == 0) {
+            skip_bullets = 0;
             int code = parse_version_code(p + 3);
             in_section = true;
             section_bullets = 0;
@@ -7192,7 +7207,9 @@ static void print_whats_new(const char *buf, const char *branch, const char *loc
                 break; /* newest-first: nothing older is relevant */
             }
         } else if (in_section && show_section && clen > 2 && strncmp(p, "- ", 2) == 0) {
-            if (printed >= UPDATE_CL_MAX_LINES ||
+            if (skip_bullets > 0) {
+                skip_bullets--;
+            } else if (printed >= UPDATE_CL_MAX_LINES ||
                 (same_version && section_bullets >= UPDATE_CL_BUILD_LINES)) {
                 truncated = true;
             } else {
