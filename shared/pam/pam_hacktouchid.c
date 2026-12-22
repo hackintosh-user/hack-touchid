@@ -128,7 +128,7 @@ static void read_verdict(pam_handle_t *pamh, int fd, long long deadline_ms,
         while (nl) {
             *nl = '\0';
             if (strcmp(buf, HTID_PAM_MSG_SWIPE) == 0) {
-                say(pamh, "Swipe your finger on the sensor, or wait for the password prompt.");
+                say(pamh, "HackTouchID or Password (wait for the password prompt).");
             } else {
                 snprintf(verdict, verdict_size, "%s", buf);
                 return;
