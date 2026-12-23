@@ -972,14 +972,14 @@ static int mmis_recover_stale_session(void) {
         mmis_dbg("recover: libusb_reset_device -> %s", libusb_error_name(rr));
     }
     metallica_mis_close_device();
-    sleep(2);
-    for (int i = 0; i < 5; i++) {
+    /* Poll for the sensor instead of a fixed 2 s wait, same ~4.5 s limit. */
+    for (int i = 0; i < 45; i++) {
+        usleep(100000);
         if (metallica_mis_open_device() == 0) {
             mmis_dbg("recover: device reopened");
             return 0;
         }
         metallica_mis_close_device();
-        usleep(500000);
     }
     return -1;
 }
