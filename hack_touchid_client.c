@@ -1407,14 +1407,8 @@ static void print_banner(void) {
     printf("     8)   \\  ()  /   (8          %sCLIENT%s\n", VFSC_BCYAN, VFSC_CYAN);
     printf("      `8,   `-..-'   ,8'\n");
     printf("       `8a,        ,a8'   %sMulti-Sensor Fingerprint Auth%s\n", VFSC_DIM, VFSC_CYAN);
-    if (g_local_version_loaded && g_local_version_info.build[0] != '\0') {
-        printf("         `\"Y8888P\"'%s                              %sv%s (%s) %s%s\n",
-               VFSC_RESET, VFSC_DIM, VFS5011_PROJECT_VERSION, g_local_version_info.build,
-               g_local_version_info.branch[0] ? g_local_version_info.branch : "main", VFSC_RESET);
-    } else {
-        printf("         `\"Y8888P\"'%s                              %sv%s%s\n",
-               VFSC_RESET, VFSC_DIM, VFS5011_PROJECT_VERSION, VFSC_RESET);
-    }
+    printf("         `\"Y8888P\"'%s                              %sv%s%s\n",
+           VFSC_RESET, VFSC_DIM, VFS5011_PROJECT_VERSION, VFSC_RESET);
 }
 
 /* Clears the terminal and homes the cursor, then redraws the banner --
@@ -2171,6 +2165,13 @@ static void print_menu(void) {
         char macos_line[128];
         get_macos_version_line(macos_line, sizeof(macos_line));
         printf(" %sReported macOS Version: %s%s\n", VFSC_DIM, macos_line, VFSC_RESET);
+    }
+    if (g_local_version_loaded) {
+        if (g_local_version_info.build[0] != '\0') {
+            printf(" %sBuild                 : %s%s\n", VFSC_DIM, g_local_version_info.build, VFSC_RESET);
+        }
+        printf(" %sBranch                : %s%s\n", VFSC_DIM,
+               g_local_version_info.branch[0] ? g_local_version_info.branch : "main", VFSC_RESET);
     }
     {
         char fpbootd_status[80];
