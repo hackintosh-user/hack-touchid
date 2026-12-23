@@ -36,6 +36,7 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 - Updater: "What's new" now shows the Unreleased entries on development branches instead of reporting that there are none.
 - PAM: the sudo and su prompt now reads "HackTouchID or Password (wait for the password prompt)", which fits both swipe and touch sensors.
 - Fixed: the System Settings sidebar scrollbar jittering while the Metallica MIS or VFS5011 daemon runs (issue #33). The password field search now skips sidebars and tables.
+- Metallica MIS: faster sensor open after a stale TLS session. After the reset, the sensor is now checked every 100 ms instead of waiting a fixed 2 seconds, to shorten the delay before it lights up.
 
 ---
 ## v2.0.2 | November 11th 2026
