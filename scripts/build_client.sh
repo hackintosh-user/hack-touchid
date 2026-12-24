@@ -130,6 +130,14 @@ case ",$FAMILIES," in
         ;;
 esac
 
+# FPC1022 (10a5:9200): libusb-only probe.
+case ",$FAMILIES," in
+    *,fpc,*)
+        SENSOR_SRC="$SENSOR_SRC fpc/fpc_probe.c"
+        CFLAGS="-DHT_WITH_FPC $CFLAGS"
+        ;;
+esac
+
 # shellcheck disable=SC2086
 clang $CFLAGS \
     $COMMON_SRC $SENSOR_SRC \
