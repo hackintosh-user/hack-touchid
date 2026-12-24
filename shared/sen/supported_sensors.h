@@ -333,6 +333,19 @@ static const hack_touchid_sensor_t HACK_TOUCHID_SENSORS[] = {
         .install_script_name  = "bcm5880/bcm5880_agent_install.sh",
         .backend_available    = 0,
     },
+    {
+        /* Fingerprint Cards FPC1022, 10a5:9200 (GitHub issue #31).
+         * Match-on-host. Only the probe exists (--probe-fpc). */
+        .family              = "fpc",
+        .deps_build          = HT_DEP_LIBUSB,
+        .deps_runtime        = HT_DEP_LIBUSB,
+        .display_name        = "FPC1022",
+        .vid                  = 0x10a5,
+        .pid                  = 0x9200,
+        .daemon_binary_name   = "fpc_daemon",
+        .install_script_name  = "fpc/fpc_agent_install.sh",
+        .backend_available    = 0,
+    },
 };
 
 #define HACK_TOUCHID_SENSOR_COUNT \
