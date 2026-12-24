@@ -320,6 +320,19 @@ static const hack_touchid_sensor_t HACK_TOUCHID_SENSORS[] = {
         .install_script_name  = "cs9711/cs9711_agent_install.sh",
         .backend_available    = 0,
     },
+    {
+        /* Broadcom BCM5880 / Dell ControlVault2, 0a5c:5834 (GitHub issue
+         * #21). Match-on-chip. Only the probe exists (--probe-bcm5880). */
+        .family              = "bcm5880",
+        .deps_build          = HT_DEP_LIBUSB,
+        .deps_runtime        = HT_DEP_LIBUSB,
+        .display_name        = "Broadcom BCM5880",
+        .vid                  = 0x0a5c,
+        .pid                  = 0x5834,
+        .daemon_binary_name   = "bcm5880_daemon",
+        .install_script_name  = "bcm5880/bcm5880_agent_install.sh",
+        .backend_available    = 0,
+    },
 };
 
 #define HACK_TOUCHID_SENSOR_COUNT \
