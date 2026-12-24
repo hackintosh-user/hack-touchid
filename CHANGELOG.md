@@ -41,6 +41,7 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 - Build: new `goodix` and `cs9711` sensor families (libusb only). `./prep_and_build.sh --sensor goodix` and `--sensor cs9711` include the probes, other builds print a "rebuild with" hint. Both sensors are detected by the client, but Enroll, Verify and Deploy stay unavailable until a backend exists.
 - UPEK/AuthenTec TouchStrip (`147e:2016`): Enroll `[1]` and Verify `[2]` now work with this sensor. They use the same swipe capture, minutiae extraction and template volume as the VFS5011, on top of the capture backend a tester confirmed on real hardware. Deploy `[3]` (the lock screen service) is not available for UPEK yet and says so. The `[U]` Test Capture item stays for now.
 - New sensor, probe only: Broadcom BCM5880 / Dell ControlVault2 (`0a5c:5834`, GitHub issue #21). `sudo hack-touchid --probe-bcm5880 --debug` prints the USB descriptors, tries to claim interface 0 and sends one init command. Protocol from Amossella's MIT licensed project.
+- New sensor, probe only: Fingerprint Cards FPC1022 (`10a5:9200`, GitHub issue #31). `sudo hack-touchid --probe-fpc --debug` prints the USB descriptors, tries to claim interface 0 and sends one read-only state request. Request numbers from CPAht's MIT licensed project.
 
 ### Preference pane
 
