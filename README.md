@@ -50,7 +50,7 @@ This Table will have the currently Supported Sensors or sensors in **Development
 | ELAN WBF               | 04f3 | 0c4c | **Developing, read-only probe (`--probe-0c4c`)** (issue #16)                  | **Features in development**.     |
 | ELAN WBF               | 04f3 | 0c00 | **Developing, read-only probe (`--probe-0c4c`)** (issue #26)                  | **Features in development**.     |
 | Synaptics VFS7552      | 138a | 00ab | **Planned support** (requested in issue #13)                                  | **Planned.**                     |
-| Broadcom BCM5880       | 0a5c | 5834 | **Planned support** (requested in issue #21)                                  | **Planned.**                     |
+| Broadcom BCM5880       | 0a5c | 5834 | **Developing, probe only (`--probe-bcm5880`)** (issue #21)                    | **Features in development**.     |
 | Goodix USB             | 27c6 | 5125 | **Developing, read-only probe (`--probe-goodix`)** (issue #22)                | **Features in development**.     |
 | Chipsailing CS9711     | 2541 | 0236 | **Developing, read-only probe (`--probe-cs9711`)** (issue #24)                | **Features in development**.     |
 
