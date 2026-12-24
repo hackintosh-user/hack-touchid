@@ -52,7 +52,7 @@ jobs:
           cppcheck --force --enable=warning,performance,portability \
             --suppress=missingInclude \
             --error-exitcode=1 \
-            -I. -Ishared/pam -Ishared/sen -Imetallica -Iupek -Ivfs5011 -Ivfs7552 -Iegis -Ielanmoc2 -Igoodix -Ics9711 -Ibcm5880 -INBIS/include \
+            -I. -Ishared/pam -Ishared/sen -Imetallica -Iupek -Ivfs5011 -Ivfs7552 -Iegis -Ielanmoc2 -Igoodix -Ics9711 -Ibcm5880 -Ifpc -INBIS/include \
             shared/access/ax_probe.c vfs5011/vfs5011_daemon.c hack_touchid_client.c \
             shared/pam/pam_hacktouchid.c \
             shared/sen/hack-touchid-matcher.c vfs5011/hack-touchid-menubar-ipc.c \
@@ -70,7 +70,8 @@ jobs:
             elanmoc2/elanmoc2_probe.c \
             goodix/goodix_probe.c \
             cs9711/cs9711_probe.c \
-            bcm5880/bcm5880_probe.c
+            bcm5880/bcm5880_probe.c \
+            fpc/fpc_probe.c
           # NOTE (Aug 2026): metallica_mis_tls.c/init_flash.c had been sitting in
           # the tree since Aug 19-20 without appearing in this list at all --
           # meaning cppcheck (and the build jobs below, which also don't
