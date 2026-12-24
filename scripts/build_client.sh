@@ -122,6 +122,14 @@ case ",$FAMILIES," in
         ;;
 esac
 
+# Broadcom BCM5880 (0a5c:5834): libusb-only probe.
+case ",$FAMILIES," in
+    *,bcm5880,*)
+        SENSOR_SRC="$SENSOR_SRC bcm5880/bcm5880_probe.c"
+        CFLAGS="-DHT_WITH_BCM5880 $CFLAGS"
+        ;;
+esac
+
 # shellcheck disable=SC2086
 clang $CFLAGS \
     $COMMON_SRC $SENSOR_SRC \
