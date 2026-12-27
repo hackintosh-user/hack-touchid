@@ -10,6 +10,10 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 - `--probe-7552` now also detects `138a:00ab` (HP EliteBook 1030 x360 G3, #13). Read-only; pairing is still `0092` only.
 - New, experimental: `--pair-7552` factory resets and pairs the sensor, after you type `ERASE`. It removes every print on the sensor, including Windows Hello. Not yet tested on hardware.
 
+### ELAN 04f3:0c6e
+
+- New, experimental: `./elan_match_test` enrolls one finger in memory and verifies it, using the elanpress matcher. Nothing is saved and there is no unlock yet.
+
 ### Client and updater
 
 - Client: the argument list passed through the sudo re-exec now has room for 40 entries (it was 32, which was close to full).
