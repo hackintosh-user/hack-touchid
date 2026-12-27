@@ -81,8 +81,20 @@ esac
 # leaves these out and the client's flags print a "rebuild with" hint.
 case ",$FAMILIES," in
     *,vfs7552,*)
-        SENSOR_SRC="$SENSOR_SRC vfs7552/vfs7552_probe.c vfs7552/vfs7552_firmware.c"
+        SENSOR_SRC="$SENSOR_SRC vfs7552/vfs7552_probe.c vfs7552/vfs7552_firmware.c \
+            vfs7552/vfs7552_pair.c vfs7552/vfs7552_pairing_data.c"
         CFLAGS="-DHT_WITH_VFS7552 $CFLAGS"
+        # Pairing reuses the Metallica TLS and flash code. A metallica build
+        # already has it, so add it only when that family is left out.
+        case ",$FAMILIES," in
+            *,metallica,*) ;;
+            *)
+                SENSOR_SRC="$SENSOR_SRC metallica/metallica_mis_tls.c metallica/metallica_mis_init_flash.c \
+                    metallica/metallica_mis_flash.c metallica/metallica_mis_blobs_9a.c metallica/metallica_mis_debug.c"
+                CFLAGS="$CFLAGS -I$HT_OPENSSL_PREFIX/include"
+                LDFLAGS="$LDFLAGS -L$HT_OPENSSL_PREFIX/lib -lssl -lcrypto"
+                ;;
+        esac
         ;;
 esac
 
