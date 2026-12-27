@@ -111,7 +111,7 @@ esac
 # that family is part of the build, like VFS7552 above.
 case ",$FAMILIES," in
     *,elanmoc2,*)
-        SENSOR_SRC="$SENSOR_SRC elanmoc2/elanmoc2_probe.c"
+        SENSOR_SRC="$SENSOR_SRC elanmoc2/elanmoc2_probe.c elanmoc2/elanmoc2_test.c"
         CFLAGS="-DHT_WITH_ELANMOC2 $CFLAGS"
         ;;
 esac
