@@ -65,6 +65,7 @@ jobs:
             metallica/metallica_mis_db.c metallica/metallica_mis_enroll.c \
             metallica/metallica_mis_agent.c \
             vfs7552/vfs7552_probe.c vfs7552/vfs7552_firmware.c \
+            vfs7552/vfs7552_pair.c vfs7552/vfs7552_pairing_data.c \
             elan/elan_capture.c elan/elan_capture_test.c \
             egis/egis_probe.c \
             elanmoc2/elanmoc2_probe.c \
