@@ -93,6 +93,7 @@
 /* ELAN WBF (04f3:0c4c): libusb-only read-only probe. Only compiled in when
  * the build includes the elanmoc2 family, see scripts/build_client.sh. */
 #include "elanmoc2_probe.h"
+#include "elanmoc2_test.h"
 #endif
 
 #ifdef HT_WITH_GOODIX
@@ -884,6 +885,7 @@ static bool g_probe_0c4c_mode = false;
 /* --probe-0c4c-fingers: the same probe plus the read-only finger info step
  * (stored user ID of each enrolled slot). Implies g_probe_0c4c_mode. */
 static bool g_probe_0c4c_fingers = false;
+static bool g_test_0c4c_mode = false; /* --test-0c4c: adds one print, asks first */
 
 /* Set by argv parsing in main() for the Goodix USB (27c6:5125) tester flag.
  * --probe-goodix: read-only, listen-only USB probe (descriptors, claim,
@@ -2237,6 +2239,7 @@ static void print_usage(void) {
     printf("  --probe-egis        EGIS ETU905A80-E (1c7a:05a1): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --probe-0c4c        ELAN WBF (04f3:0c4c, 04f3:0c00): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --probe-0c4c-fingers  Same probe, plus the stored user ID of each enrolled finger (read-only)\n");
+    printf("  --test-0c4c         ELAN 04f3:0c4c/0c00: enroll and verify test (adds one print, asks first)\n");
     printf("  --probe-goodix      Goodix USB (27c6:5125): read-only, listen-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --probe-cs9711      Chipsailing CS9711 (2541:0236): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --probe-bcm5880     Broadcom BCM5880 (0a5c:5834): USB probe and exit (tester tool, run with --debug)\n");
@@ -9293,6 +9296,7 @@ static int run_egis_tools(void) {
  * to rebuild. */
 static int run_elanmoc2_tools(void) {
 #ifdef HT_WITH_ELANMOC2
+    if (g_test_0c4c_mode) return elanmoc2_test_run(g_metallica_mis_debug);
     return elanmoc2_probe_run(g_metallica_mis_debug, g_probe_0c4c_fingers ? 1 : 0);
 #else
     vfsc_warn("This build has no ELAN WBF support (it was built for a different sensor).\n");
@@ -9448,6 +9452,10 @@ int main(int argc, char **argv) {
             g_pair_7552_mode = true;
             g_verbose_boot = false;
         }
+        if (strcmp(argv[i], "--test-0c4c") == 0) {
+            g_test_0c4c_mode = true;
+            g_verbose_boot = false;
+        }
         if (strcmp(argv[i], "--probe-egis") == 0) {
             g_probe_egis_mode = true;
             g_verbose_boot = false;
@@ -9562,6 +9570,7 @@ int main(int argc, char **argv) {
         if (g_fetch_fw_7552_mode) sudo_argv[ai++] = "--fetch-fw-7552";
         if (g_pair_7552_mode) sudo_argv[ai++] = "--pair-7552";
         if (g_probe_egis_mode) sudo_argv[ai++] = "--probe-egis";
+        if (g_test_0c4c_mode) sudo_argv[ai++] = "--test-0c4c";
         if (g_probe_0c4c_fingers) sudo_argv[ai++] = "--probe-0c4c-fingers";
         else if (g_probe_0c4c_mode) sudo_argv[ai++] = "--probe-0c4c";
         if (g_probe_goodix_mode) sudo_argv[ai++] = "--probe-goodix";
@@ -9694,7 +9703,7 @@ int main(int argc, char **argv) {
 
     /* --probe-0c4c: ELAN WBF tester tool, same reasoning as the VFS7552
      * tools above. */
-    if (g_probe_0c4c_mode) {
+    if (g_probe_0c4c_mode || g_test_0c4c_mode) {
         return run_elanmoc2_tools();
     }
 
