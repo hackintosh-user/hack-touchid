@@ -2584,6 +2584,9 @@ static void remove_menubar_app(struct passwd *pw, int *problems) {
 #define HTID_INSTALL_DIR "/usr/local/libexec/hack-touchid"
 #define HTID_AGENT_LOG_PATH "/Library/Logs/vfs5011agent.log"
 
+static bool autoupdate_setting(const char *key, bool def);
+static void autoupdate_write(bool enabled, bool dev);
+
 static void do_uninstall(void) {
     /* Find which sensor daemons are actually installed. */
     char installed[HACK_TOUCHID_SENSOR_COUNT][PATH_MAX];
@@ -2692,6 +2695,13 @@ static void do_uninstall(void) {
             else { vfsc_err("Couldn't remove %s: %s\n", line, strerror(errno)); problems++; }
         }
         pclose(fp);
+    }
+
+    /* Automatic updater, so it cannot bring the service back. */
+    {
+        char ucmd[PATH_MAX + 80];
+        snprintf(ucmd, sizeof(ucmd), "bash \"%s/shared/update/htid-autoupdate.sh\" uninstall", g_exec_dir);
+        if (system(ucmd) != 0) { vfsc_err("Couldn't remove the automatic updater.\n"); problems++; }
     }
 
     /* 4. Remove the agent log. */
@@ -5925,6 +5935,10 @@ static void print_settings_menu(void) {
                ? g_local_version_info.branch : "unknown");
     printf(" %s[U]%s Toggle Live Update Notifications (current: %s)\n", VFSC_BOLD, VFSC_RESET,
            g_live_update_check ? "ON" : "OFF");
+    printf(" %s[AU]%s Automatic Updates (current: %s)\n", VFSC_BOLD, VFSC_RESET,
+           autoupdate_setting("enabled", true) ? "ON" : "OFF");
+    printf(" %s[AD]%s Automatic Updates on development branches (current: %s)\n", VFSC_BOLD, VFSC_RESET,
+           autoupdate_setting("dev", false) ? "ON" : "OFF");
     printf(" %s[CU]%s Check for Updates Now\n", VFSC_BOLD, VFSC_RESET);
     printf(" %s[CM]%s Show Recent Commits (last 5 on a branch)\n", VFSC_BOLD, VFSC_RESET);
 
@@ -5958,6 +5972,12 @@ static void do_settings_menu(void) {
 
         char cmd = line[0];
         printf("\n");
+        if (strcasecmp(line, "AU") == 0 || strcasecmp(line, "AD") == 0) {
+            bool on = autoupdate_setting("enabled", true), dev = autoupdate_setting("dev", false);
+            if (strcasecmp(line, "AU") == 0) on = !on; else dev = !dev;
+            autoupdate_write(on, dev);
+            continue;
+        }
         if ((line[0] == 'C' || line[0] == 'c') && (line[1] == 'U' || line[1] == 'u') && line[2] == '\0') {
             do_settings_check_updates();
             continue;
@@ -5987,7 +6007,7 @@ static void do_settings_menu(void) {
             case 'P': case 'p': do_settings_pam(); break;
             case 'B': case 'b': return;
             default:
-                vfsc_err("Unrecognized option '%s'. Choose 1-9, L, P, U, CU, CM, LED or B.\n\n", line);
+                vfsc_err("Unrecognized option '%s'. Choose 1-9, L, P, U, AU, AD, CU, CM, LED or B.\n\n", line);
         }
     }
 }
@@ -6321,6 +6341,53 @@ static void offer_preference_pane(void) {
  * on success we print one clean summary line per phase; on failure we
  * dump everything captured so far so the actual error is still
  * visible. */
+/* ---- automatic updates (shared/update/htid-autoupdate.sh) ----
+ * The user's two switches live in their own Library and are read and written
+ * as that user, never as root. The preference pane uses the same file. */
+static const char *autoupdate_user(void) {
+    const char *u = getenv("SUDO_USER");
+    if (!u || !*u || strcmp(u, "root") == 0 || strpbrk(u, "'\"\\$` ")) return NULL;
+    return u;
+}
+
+static bool autoupdate_setting(const char *key, bool def) {
+    const char *u = autoupdate_user();
+    if (!u) return def;
+    char cmd[512], line[64];
+    snprintf(cmd, sizeof(cmd), "sudo -H -u '%s' /bin/sh -c 'cat \"$HOME/Library/Application Support/"
+             "HackTouchID/autoupdate\" 2>/dev/null'", u);
+    FILE *fp = popen(cmd, "r");
+    if (!fp) return def;
+    bool v = def;
+    size_t n = strlen(key);
+    while (fgets(line, sizeof(line), fp))
+        if (strncmp(line, key, n) == 0 && line[n] == '=') v = line[n + 1] == '1';
+    pclose(fp);
+    return v;
+}
+
+static void autoupdate_write(bool enabled, bool dev) {
+    const char *u = autoupdate_user();
+    if (!u) return;
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd), "sudo -H -u '%s' /bin/sh -c 'd=\"$HOME/Library/Application Support/HackTouchID\"; "
+             "mkdir -p \"$d\" && printf \"enabled=%d\\ndev=%d\\n\" > \"$d/autoupdate\"'",
+             u, enabled ? 1 : 0, dev ? 1 : 0);
+    if (system(cmd) != 0) vfsc_err("Could not save the automatic update setting.\n\n");
+}
+
+/* Deploy installs or refreshes the daily job. Skipped when the updater itself
+ * is deploying: it keeps its own copy current. */
+static void autoupdate_schedule(void) {
+    const char *u = autoupdate_user();
+    if (!u || getenv("HTID_AUTOUPDATE") || strpbrk(g_exec_dir, "\"$`\\")) return;
+    const char *fam = (g_detected_sensor && g_detected_sensor->family) ? g_detected_sensor->family : "";
+    char cmd[PATH_MAX * 2 + 256];
+    snprintf(cmd, sizeof(cmd), "bash \"%s/shared/update/htid-autoupdate.sh\" install \"%s\" '%s' '%s'",
+             g_exec_dir, g_exec_dir, u, fam);
+    if (system(cmd) != 0) vfsc_warn("Automatic updates could not be scheduled.\n\n");
+}
+
 static bool do_deploy(void) {
     /* Hard gate, generalized in v1.1: refuse to install anything at
      * all unless a sensor from supported_sensors.h is actually on the
@@ -6457,6 +6524,7 @@ static bool do_deploy(void) {
     pam_ensure_installed();
 
     offer_preference_pane();
+    autoupdate_schedule();
 
     printf("Lock your screen and swipe an enrolled finger to test it.\n\n");
     return true;
@@ -8092,6 +8160,37 @@ static void check_for_client_update(void) {
  * Prints its own message and returns false when there is nothing to do
  * (no internet, unreadable version, already current). Returns true with
  * *local and *remote filled in when a newer version or build exists. */
+/* update-blacklist.txt lists builds with known problems ("branch build reason"
+ * per line). It is read fresh from the repo before an unattended install. It
+ * lives on active-development until the automatic updater reaches main.
+ * Returns true and fills reason when branch/build is listed. A file that
+ * cannot be fetched counts as not listed here, because a person asked for this
+ * update; the background updater will have to treat that as "do not install". */
+#define UPDATE_BLACKLIST_BRANCH "active-development"
+static bool update_is_blacklisted(const char *branch, const char *build,
+                                  char *reason, size_t reason_size) {
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "curl -fsSL -m 5 '%s/%s/update-blacklist.txt' 2>/dev/null",
+             UPDATE_RAW_BASE_URL, UPDATE_BLACKLIST_BRANCH);
+    FILE *fp = popen(cmd, "r");
+    if (!fp) return false;
+
+    char line[256];
+    bool listed = false;
+    while (fgets(line, sizeof(line), fp)) {
+        char b[64], n[32];
+        int at = 0;
+        if (line[0] == '#' || sscanf(line, "%63s %31s %n", b, n, &at) != 2) continue;
+        if (strcmp(b, branch) != 0 || strcasecmp(n, build) != 0) continue;
+        line[strcspn(line, "\r\n")] = '\0';
+        snprintf(reason, reason_size, "%s", at > 0 ? line + at : "");
+        listed = true;
+        /* keep reading so curl is not cut off mid download */
+    }
+    pclose(fp);
+    return listed;
+}
+
 static bool headless_find_update(client_version_info_t *local, client_version_info_t *remote) {
     if (!g_local_version_loaded) {
         g_local_version_loaded = read_local_version_file(&g_local_version_info);
@@ -8114,6 +8213,12 @@ static bool headless_find_update(client_version_info_t *local, client_version_in
 
     if (!remote_is_newer(local, remote)) {
         printf("You are on the current release for this branch.\n");
+        return false;
+    }
+    char reason[200] = "";
+    if (update_is_blacklisted(local->branch, remote->build, reason, sizeof(reason))) {
+        printf("Build %s has a known problem and was not installed%s%s\n",
+               remote->build, reason[0] ? ": " : ".", reason);
         return false;
     }
     return true;
