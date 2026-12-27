@@ -285,6 +285,8 @@ class HackTouchIDPane: NSPreferencePane {
     private let pamSwitch = NSSwitch()
     private let pamHint = label("", secondary: true)
     private let soundsSwitch = NSSwitch()
+    private let autoUpdateSwitch = NSSwitch()
+    private let autoUpdateDevSwitch = NSSwitch()
     private let soundsHint = label("", secondary: true)
     private let cardsSwitch = NSSegmentedControl(labels: ["Top", "Bottom"], trackingMode: .selectOne,
                                                  target: nil, action: nil)
@@ -1176,12 +1178,47 @@ class HackTouchIDPane: NSPreferencePane {
         note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         note.preferredMaxLayoutWidth = 560
 
-        for v in [top, clientGroup, note] { page.addArrangedSubview(v) }
-        for v in [top, clientGroup] { fillWidth(v, of: page) }
+        let auto = readAutoUpdate()
+        autoUpdateSwitch.state = auto.enabled ? .on : .off
+        autoUpdateDevSwitch.state = auto.dev ? .on : .off
+        autoUpdateDevSwitch.isEnabled = auto.enabled
+        for s in [autoUpdateSwitch, autoUpdateDevSwitch] {
+            s.target = self
+            s.action = #selector(autoUpdateChanged)
+        }
+        let autoGroup = group("Automatic", rows: [
+            settingRow("Automatic updates", control: autoUpdateSwitch),
+            settingRow("Include development branches", control: autoUpdateDevSwitch),
+        ])
+
+        for v in [top, autoGroup, clientGroup, note] { page.addArrangedSubview(v) }
+        for v in [top, autoGroup, clientGroup] { fillWidth(v, of: page) }
         return page
     }
 
     @objc private func checkUpdatesTapped() { checkForUpdates() }
+
+    /// Same file the client writes. The root updater only reads it.
+    private var autoUpdateFile: String {
+        NSHomeDirectory() + "/Library/Application Support/HackTouchID/autoupdate"
+    }
+
+    private func readAutoUpdate() -> (enabled: Bool, dev: Bool) {
+        let lines = (readSmallFile(autoUpdateFile) ?? "").split(separator: "\n").map(String.init)
+        return (!lines.contains("enabled=0"), lines.contains("dev=1"))
+    }
+
+    @objc private func autoUpdateChanged() {
+        autoUpdateDevSwitch.isEnabled = autoUpdateSwitch.state == .on
+        let text = "enabled=\(autoUpdateSwitch.state == .on ? 1 : 0)\ndev=\(autoUpdateDevSwitch.state == .on ? 1 : 0)\n"
+        do {
+            try FileManager.default.createDirectory(atPath: (autoUpdateFile as NSString).deletingLastPathComponent,
+                                                    withIntermediateDirectories: true)
+            try text.write(toFile: autoUpdateFile, atomically: true, encoding: .utf8)
+        } catch {
+            NSSound.beep()
+        }
+    }
 
     /// The installed client's VERSION.txt sits next to the real binary the symlink points at.
     private func readInstalledClient() -> VersionInfo? {
