@@ -7,6 +7,11 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 
 <!-- Newest first: add new groups and new bullets at the top. -->
 
+### Automatic updates
+
+- New, experimental: a background updater checks your branch every 6 hours. It builds in a root only folder, redeploys, rolls back if the deploy fails and tells you the result. On by default on `main`; development branches need their own switch. Turn it off in the preference pane or Settings `[AU]`. It is installed by the next Deploy.
+- New: `update-blacklist.txt` lists builds with known problems. Listed builds are not installed.
+
 ### First launch walkthrough
 
 - New: a step by step setup (sensor, pair and calibrate where the sensor needs it, enroll, verify, deploy, settings). It is offered once on a Mac with nothing deployed, and runs again with `[W]` or `--stage-expo`. It remembers where you stopped.
