@@ -54,7 +54,7 @@ jobs:
             --error-exitcode=1 \
             -I. -Ishared/pam -Ishared/sen -Imetallica -Iupek -Ivfs5011 -Ivfs7552 -Iegis -Ielanmoc2 -Igoodix -Ics9711 -Ibcm5880 -Ifpc -INBIS/include \
             shared/access/ax_probe.c vfs5011/vfs5011_daemon.c hack_touchid_client.c \
-            shared/pam/pam_hacktouchid.c \
+            shared/pam/pam_hacktouchid.c shared/expo/expo.c \
             shared/sen/hack-touchid-matcher.c vfs5011/hack-touchid-menubar-ipc.c \
             metallica/metallica_mis_daemon.c metallica/metallica_mis_firmware.c \
             metallica/metallica_mis_tls.c metallica/metallica_mis_init_flash.c \
