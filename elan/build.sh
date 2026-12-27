@@ -22,3 +22,14 @@ clang -std=c11 -O2 -Wall -Wextra -Werror -Ielan -I"$HT_LIBUSB_INC" \
     elan/elan_capture.c elan/elan_capture_test.c -L"$HT_LIBUSB_LIB" -lusb-1.0 \
     -Wl,-rpath,"$HT_LIBUSB_LIB" -o elan_capture_test
 echo "Built ./elan_capture_test (capture only; nothing installed)."
+
+# Enroll and verify test. The elanpress matcher is kept unmodified, so it is
+# compiled without -Werror.
+for part in match sift; do
+    clang -std=gnu11 -O2 -Ielan/elanpress -c "elan/elanpress/elanpress-$part.c" -o "elan_$part.o"
+done
+clang -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Ielan -Ielan/elanpress -I"$HT_LIBUSB_INC" \
+    elan/elan_capture.c elan/elan_match_test.c elan_match.o elan_sift.o \
+    -L"$HT_LIBUSB_LIB" -lusb-1.0 -lm -Wl,-rpath,"$HT_LIBUSB_LIB" -o elan_match_test
+rm -f elan_match.o elan_sift.o
+echo "Built ./elan_match_test (in-memory enroll and verify; nothing saved)."
