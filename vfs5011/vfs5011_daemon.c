@@ -728,7 +728,10 @@ static int load_match_threshold(void) {
 }
 
 #define ENROLL_SWIPES 5          /* how many good swipes make up one enrollment */
-#define MAX_STORED_TEMPLATES 8   /* array bound for save/load */
+#define MAX_STORED_TEMPLATES 8   /* array bound for save/load, per finger */
+/* Every finger's templates are pooled for matching. 10 is the client's
+ * MAX_ENROLLED_FINGERS. */
+#define MAX_POOL_TEMPLATES (10 * MAX_STORED_TEMPLATES)
 #define MIN_MINUTIAE 20          /* below this, a capture is too weak to trust */
 #define MAX_SWIPE_RETRIES 3      /* re-prompt this many times before giving up on one swipe */
 #define MAX_FAILED_SWIPES 4      /* scored non-matching swipes in one episode before falling back to the password */
@@ -1026,7 +1029,7 @@ static AXUIElementRef g_trigger_secure_field = NULL;
  * is briefly mounted), then matched against repeatedly in memory while
  * polling -- so the volume does NOT stay mounted for the whole time
  * the screen is locked, only for the brief load. */
-static struct xyt_struct g_enrolled_templates[MAX_STORED_TEMPLATES];
+static struct xyt_struct g_enrolled_templates[MAX_POOL_TEMPLATES];
 static int g_enrolled_count = 0;
 
 /* Cached alongside the templates during the same lock-time mount, so a
@@ -1563,14 +1566,8 @@ static int get_auth_candidate_pids(pid_t *candidate_pids, int max_count) {
  * that directory and pools every finger's templates into one flat
  * array for matching, up to the array's total capacity.
  *
- * NOTE: g_enrolled_templates is sized MAX_STORED_TEMPLATES (8), the
- * same constant used as the per-finger swipe cap. With only one
- * enrolled finger (<=8 templates) this is fine, but enrolling several
- * fingers can exceed total capacity -- extras are silently dropped
- * (see the count>=MAX_STORED_TEMPLATES check in the loop below). If
- * more than one finger gets enrolled, bump g_enrolled_templates to a
- * larger fixed size (e.g. MAX_ENROLLED_FINGERS * MAX_STORED_TEMPLATES)
- * so nothing gets silently dropped. */
+ * The pool holds MAX_POOL_TEMPLATES, so no finger is dropped.
+ */
 static int load_templates_for_episode(void) {
     char mount_path[PATH_MAX];
     if (mount_template_volume(mount_path, sizeof(mount_path)) != 0) {
@@ -1597,7 +1594,7 @@ static int load_templates_for_episode(void) {
     DIR *d = opendir(fingers_dir);
     if (d) {
         struct dirent *entry;
-        while ((entry = readdir(d)) != NULL && g_enrolled_count < MAX_STORED_TEMPLATES) {
+        while ((entry = readdir(d)) != NULL && g_enrolled_count < MAX_POOL_TEMPLATES) {
             size_t len = strlen(entry->d_name);
             if (len <= 4 || strcmp(entry->d_name + len - 4, ".dat") != 0) continue;
 
@@ -1611,10 +1608,11 @@ static int load_templates_for_episode(void) {
                 continue;
             }
 
-            for (int i = 0; i < finger_count && g_enrolled_count < MAX_STORED_TEMPLATES; i++) {
+            for (int i = 0; i < finger_count && g_enrolled_count < MAX_POOL_TEMPLATES; i++) {
                 g_enrolled_templates[g_enrolled_count++] = finger_templates[i];
             }
             rc = 0; /* loaded at least one finger's templates */
+            fprintf(stderr, "Loaded %d template(s) from %s\n", finger_count, entry->d_name);
         }
         closedir(d);
     }
@@ -2191,7 +2189,7 @@ static void *polling_thread_main(void *arg) {
          * means the rest of this iteration (matching, then typing) runs
          * against a consistent copy even if on_screen_unlocked clears
          * the live globals out from under us moments later. */
-        struct xyt_struct enrolled_snapshot[MAX_STORED_TEMPLATES];
+        static struct xyt_struct enrolled_snapshot[MAX_POOL_TEMPLATES]; /* too big for this thread's stack */
         int enrolled_count_snapshot;
         char password_snapshot[MAX_PASSWORD_LEN + 1];
         int password_valid_snapshot;
