@@ -54,7 +54,7 @@ PL
 }
 
 do_uninstall() {
-    rm -f "$PLIST" "$CONF" "$BASE/autoupdate.last" "$BASE/autoupdate.build"
+    rm -f "$PLIST" "$CONF" "$BASE/autoupdate.last" "$BASE/autoupdate.build" "$BASE/update-result"
     rm -rf "$BASE/bin" "$REL"
     launchctl bootout "system/$LABEL" 2>/dev/null || true
 }
@@ -133,7 +133,19 @@ sync_client() { # release folder, branch
     as_user sed -i.bak "s/^BRANCH=.*/BRANCH=$2/" "$new/VERSION.txt"
     as_user mv "$CLIENT_DIR" "$old" || { as_user rm -rf "$new"; return 1; }
     as_user mv "$new" "$CLIENT_DIR" || { as_user mv "$old" "$CLIENT_DIR"; return 1; }
-    as_user rm -rf "$old" 2>/dev/null || say "note: some old files stayed in $old"
+    # Point the hack-touchid command back at the client folder.
+    local link=/usr/local/bin/hack-touchid
+    if [ -L "$link" ] || [ ! -e "$link" ]; then
+        ln -sfn "$CLIENT_DIR/hack-touchid" "$link" || say "warning: could not link $link"
+    fi
+    # The old folder can hold root owned build output the user cannot delete.
+    # A rename does not follow links, so move it into root only space first.
+    local leftover
+    for leftover in "$parent"/.htid-old.*; do
+        [ -d "$leftover" ] && [ ! -L "$leftover" ] || continue
+        rm -rf "$REL/trash"
+        mv "$leftover" "$REL/trash" && rm -rf "$REL/trash" || say "note: could not remove $leftover"
+    done
 }
 
 # A dialog in the user's session. Prints the button that was chosen.
@@ -142,19 +154,11 @@ dialog() { # text, button1, button2
         -e "button returned of (display dialog \"$1\" with title \"HackTouchID\" buttons {\"$2\", \"$3\"} default button 2 giving up after 3600)" 2>/dev/null
 }
 
-open_as_user() { launchctl asuser "$USER_UID" sudo -u "$RUN_USER" open "$@"; }
-
-tell_success() { # build branch
-    case "$(dialog "HTID was updated successfully! (build $1)" "Changelog" "Launch Client")" in
-        "Changelog") open_as_user "https://github.com/$REPO/blob/$2/CHANGELOG.md" ;;
-        "Launch Client") launchctl asuser "$USER_UID" sudo -u "$RUN_USER" osascript \
-            -e 'tell application "Terminal" to do script "sudo hack-touchid"' \
-            -e 'tell application "Terminal" to activate' >/dev/null 2>&1 ;;
-    esac
-}
-
-tell_failure() { # first sentence
-    [ "$(dialog "$1" "OK" "Show Log")" = "Show Log" ] && open_as_user -t "$LOG"
+# The menu bar app watches this file and shows the result without interrupting.
+tell() { # success|failure, build, branch
+    printf 'id=%s-%s\nkind=%s\nbuild=%s\nbranch=%s\n' "$(date +%s)" "$$" "$1" "$2" "$3" > "$BASE/update-result.new"
+    chmod 644 "$BASE/update-result.new"
+    mv -f "$BASE/update-result.new" "$BASE/update-result"
 }
 
 busy() {
@@ -205,7 +209,7 @@ do_run() {
                 rm -rf "$REL/current"; mv "$REL/previous" "$REL/current"
                 say "went back from blacklisted build $have"
             else
-                tell_failure "HTID could not go back to the previous version."
+                tell failure "$have" "$branch"
             fi
             return 0
         fi
@@ -236,7 +240,7 @@ do_run() {
         say "build failed, nothing was changed"
         echo "failed $want" > "$BASE/autoupdate.last"
         rm -rf "$REL/next"
-        tell_failure "HTID update failed to install. Your HTID client is on the version it had before."
+        tell failure "$want" "$branch"
         return 1
     fi
 
@@ -247,9 +251,9 @@ do_run() {
         echo "failed $want" > "$BASE/autoupdate.last"
         rm -rf "$REL/next"
         if deploy_release "$REL/current"; then
-            tell_failure "HTID update failed to install. Your HTID client is back on the version prior to the failed install."
+            tell failure "$want" "$branch"
         else
-            tell_failure "HTID update failed and the previous version could not be restored. Run: sudo hack-touchid and press 3."
+            tell broken "$want" "$branch"
         fi
         return 1
     fi
@@ -263,7 +267,7 @@ do_run() {
     echo "$want" > "$BASE/autoupdate.build"
     sync_client "$REL/current" "$branch" || say "warning: client folder not replaced"
     say "updated to $want"
-    tell_success "$want" "$branch"
+    tell success "$want" "$branch"
 }
 
 case "${1:-}" in
