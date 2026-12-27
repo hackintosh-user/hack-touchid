@@ -107,6 +107,7 @@
 /* Chipsailing CS9711 (2541:0236): libusb-only read-only probe. Only compiled
  * in when the build includes the cs9711 family, see scripts/build_client.sh. */
 #include "cs9711_probe.h"
+#include "cs9711_capture.h"
 #endif
 
 #ifdef HT_WITH_BCM5880
@@ -898,6 +899,7 @@ static bool g_probe_goodix_mode = false;
  * one state query), nothing else is written to the sensor. Survives the
  * sudo re-exec. */
 static bool g_probe_cs9711_mode = false;
+static bool g_capture_cs9711_mode = false; /* --capture-cs9711: saves nothing */
 
 /* --probe-bcm5880: tester probe, survives the sudo re-exec. */
 static bool g_probe_bcm5880_mode = false;
@@ -2242,6 +2244,7 @@ static void print_usage(void) {
     printf("  --test-0c4c         ELAN 04f3:0c4c/0c00: enroll and verify test (adds one print, asks first)\n");
     printf("  --probe-goodix      Goodix USB (27c6:5125): read-only, listen-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --probe-cs9711      Chipsailing CS9711 (2541:0236): read-only USB probe and exit (tester tool, run with --debug)\n");
+    printf("  --capture-cs9711    CS9711: three touch capture test, saves nothing\n");
     printf("  --probe-bcm5880     Broadcom BCM5880 (0a5c:5834): USB probe and exit (tester tool, run with --debug)\n");
     printf("  --probe-fpc         FPC1022 (10a5:9200): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --cli               Skip the preference pane question and start the CLI client\n");
@@ -9346,6 +9349,7 @@ static int run_bcm5880_tools(void) {
 /* --probe-cs9711 */
 static int run_cs9711_tools(void) {
 #ifdef HT_WITH_CS9711
+    if (g_capture_cs9711_mode) return cs9711_capture_run(g_metallica_mis_debug);
     return cs9711_probe_run(g_metallica_mis_debug);
 #else
     vfsc_warn("This build has no CS9711 support (it was built for a different sensor).\n");
@@ -9454,6 +9458,10 @@ int main(int argc, char **argv) {
         }
         if (strcmp(argv[i], "--test-0c4c") == 0) {
             g_test_0c4c_mode = true;
+            g_verbose_boot = false;
+        }
+        if (strcmp(argv[i], "--capture-cs9711") == 0) {
+            g_capture_cs9711_mode = true;
             g_verbose_boot = false;
         }
         if (strcmp(argv[i], "--probe-egis") == 0) {
@@ -9574,6 +9582,7 @@ int main(int argc, char **argv) {
         if (g_probe_0c4c_fingers) sudo_argv[ai++] = "--probe-0c4c-fingers";
         else if (g_probe_0c4c_mode) sudo_argv[ai++] = "--probe-0c4c";
         if (g_probe_goodix_mode) sudo_argv[ai++] = "--probe-goodix";
+        if (g_capture_cs9711_mode) sudo_argv[ai++] = "--capture-cs9711";
         if (g_probe_cs9711_mode) sudo_argv[ai++] = "--probe-cs9711";
         if (g_probe_bcm5880_mode) sudo_argv[ai++] = "--probe-bcm5880";
         if (g_probe_fpc_mode) sudo_argv[ai++] = "--probe-fpc";
@@ -9712,7 +9721,7 @@ int main(int argc, char **argv) {
     if (g_probe_goodix_mode) {
         return run_goodix_tools();
     }
-    if (g_probe_cs9711_mode) {
+    if (g_probe_cs9711_mode || g_capture_cs9711_mode) {
         return run_cs9711_tools();
     }
     if (g_probe_bcm5880_mode) {
