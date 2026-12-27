@@ -57,7 +57,7 @@ if [ -n "$MISSING" ]; then
     exit 1
 fi
 
-COMMON_SRC="hack_touchid_client.c shared/sen/hack-touchid-matcher.c upek/upek_daemon.c"
+COMMON_SRC="hack_touchid_client.c shared/sen/hack-touchid-matcher.c upek/upek_daemon.c shared/expo/expo.c"
 CFLAGS="$HT_INC -I$HT_LIBUSB_INC"
 LDFLAGS="-L$HT_LIBUSB_LIB -lusb-1.0 -framework CoreFoundation -framework IOKit -lpthread -lm"
 
