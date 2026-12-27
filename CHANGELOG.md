@@ -13,6 +13,7 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 
 ### Automatic updates
 
+- The update result now shows in the menu bar app (menu items and a notification) instead of a dialog.
 - New, experimental: a background updater checks your branch every 6 hours. It builds in a root only folder, redeploys, rolls back if the deploy fails and tells you the result. On by default on `main`; development branches need their own switch. Turn it off in the preference pane or Settings `[AU]`. It is installed by the next Deploy.
 - New: `update-blacklist.txt` lists builds with known problems. Listed builds are not installed.
 
