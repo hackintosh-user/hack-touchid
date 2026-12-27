@@ -70,7 +70,7 @@ jobs:
             egis/egis_probe.c \
             elanmoc2/elanmoc2_probe.c elanmoc2/elanmoc2_test.c \
             goodix/goodix_probe.c \
-            cs9711/cs9711_probe.c \
+            cs9711/cs9711_probe.c cs9711/cs9711_capture.c \
             bcm5880/bcm5880_probe.c \
             fpc/fpc_probe.c
           # NOTE (Aug 2026): metallica_mis_tls.c/init_flash.c had been sitting in
