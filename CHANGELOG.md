@@ -7,6 +7,7 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 
 ### VFS7552 (138a:0092)
 
+- `--probe-7552` now also detects `138a:00ab` (HP EliteBook 1030 x360 G3, #13). Read-only; pairing is still `0092` only.
 - New, experimental: `--pair-7552` factory resets and pairs the sensor, after you type `ERASE`. It removes every print on the sensor, including Windows Hello. Not yet tested on hardware.
 
 ### Client and updater
