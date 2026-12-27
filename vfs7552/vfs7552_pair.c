@@ -1,0 +1,316 @@
+/*
+ * vfs7552_pair.c -- see vfs7552_pair.h.
+ *
+ * Order (python-validity: factory_reset(), send_init(), init_flash()):
+ *   1. factory reset if the flash already has partitions, then reboot
+ *   2. init blobs
+ *   3. reset blob, partition table + certs, ECDH, private key
+ *   4. TLS session, erase partitions, write the identity, reboot
+ *
+ * TLS, certificates and the partition table packet are shared with the
+ * Metallica MIS code. Erase and write are local because 0092 has its own
+ * db_write_enable blob.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <unistd.h>
+
+#include <libusb.h>
+
+#include "metallica_mis_tls.h"
+#include "metallica_mis_flash.h"
+#include "metallica_mis_init_flash.h"
+#include "vfs7552_pairing_data.h"
+#include "vfs7552_pair.h"
+#include "vfs7552_probe.h"
+
+#define EP_OUT     0x01
+#define EP_IN      0x81
+#define TIMEOUT_MS 15000
+#define RSP_MAX    (16 * 1024)
+
+/* python-validity's fallback host identity. Fixed on purpose, so an SMBIOS
+ * change in OpenCore does not break the pairing. Anything that opens a
+ * session with this sensor later must use the same pair. */
+#define HOST_PRODUCT "VirtualBox"
+#define HOST_SERIAL  "0"
+
+typedef struct {
+    libusb_context *ctx;
+    libusb_device_handle *h;
+} dev_t_7552;
+
+static void dev_close(dev_t_7552 *d) {
+    if (d->h) {
+        libusb_release_interface(d->h, 0);
+        libusb_close(d->h);
+        d->h = NULL;
+    }
+}
+
+static int dev_open(dev_t_7552 *d) {
+    d->h = libusb_open_device_with_vid_pid(d->ctx, VFS7552_VID, VFS7552_PID);
+    if (!d->h) return -1;
+    libusb_set_auto_detach_kernel_driver(d->h, 1);
+    if (libusb_claim_interface(d->h, 0) != 0) {
+        libusb_close(d->h);
+        d->h = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+/* The sensor drops off the bus after a reboot. */
+static int dev_reopen(dev_t_7552 *d) {
+    dev_close(d);
+    sleep(2);
+    for (int i = 0; i < 30; i++) {
+        if (dev_open(d) == 0) return 0;
+        usleep(500000);
+    }
+    return -1;
+}
+
+static int transport(void *ctx, const unsigned char *out, size_t out_len,
+                     unsigned char *in, size_t in_size) {
+    dev_t_7552 *d = ctx;
+    int sent = 0, got = 0;
+    int r = libusb_bulk_transfer(d->h, EP_OUT, (unsigned char *)out, (int)out_len, &sent, TIMEOUT_MS);
+    if (r != 0 || sent != (int)out_len) {
+        fprintf(stderr, "vfs7552: USB write failed: %s\n", libusb_error_name(r));
+        return -1;
+    }
+    r = libusb_bulk_transfer(d->h, EP_IN, in, (int)in_size, &got, TIMEOUT_MS);
+    if (r != 0) {
+        fprintf(stderr, "vfs7552: USB read failed: %s\n", libusb_error_name(r));
+        return -1;
+    }
+    return got;
+}
+
+/* Send one command, require status 0x0000. Returns the reply length or -1. */
+static int cmd_ok(metallica_mis_tls_t *tls, const unsigned char *cmd, size_t len,
+                  unsigned char *rsp, const char *what) {
+    int n = metallica_mis_tls_cmd(tls, cmd, len, rsp, RSP_MAX);
+    if (n < 2) {
+        fprintf(stderr, "vfs7552: %s: no usable reply\n", what);
+        return -1;
+    }
+    unsigned status = rsp[0] | (rsp[1] << 8);
+    if (status != 0) {
+        fprintf(stderr, "vfs7552: %s: status 0x%04x\n", what, status);
+        return -1;
+    }
+    return n;
+}
+
+static int reboot_sensor(metallica_mis_tls_t *tls, unsigned char *rsp) {
+    static const unsigned char cmd[] = { 0x05, 0x02, 0x00 };
+    return cmd_ok(tls, cmd, sizeof(cmd), rsp, "reboot") < 0 ? -1 : 0;
+}
+
+static int send_init(metallica_mis_tls_t *tls, unsigned char *rsp) {
+    static const unsigned char rom[] = { 0x01 }, q19[] = { 0x19 }, fw[] = { 0x43, 0x02 };
+    if (cmd_ok(tls, rom, sizeof(rom), rsp, "RomInfo") < 0) return -1;
+    if (cmd_ok(tls, q19, sizeof(q19), rsp, "query 0x19") < 0) return -1;
+    int n = metallica_mis_tls_cmd(tls, fw, sizeof(fw), rsp, RSP_MAX);
+    if (n < 2) return -1;
+    int no_fwext = (rsp[0] | rsp[1]) != 0;
+    if (cmd_ok(tls, vfs7552_init_hardcoded, vfs7552_init_hardcoded_len, rsp, "init blob") < 0)
+        return -1;
+    /* Status is not checked here, same as python-validity. */
+    if (no_fwext &&
+        metallica_mis_tls_cmd(tls, vfs7552_init_hardcoded_clean_slate,
+                              vfs7552_init_hardcoded_clean_slate_len, rsp, RSP_MAX) < 0)
+        return -1;
+    return 0;
+}
+
+static int partition_count(metallica_mis_tls_t *tls) {
+    metallica_mis_flash_info_t info;
+    if (metallica_mis_get_flash_info(tls, &info) != 0) return -1;
+    int n = (int)info.partition_count;
+    metallica_mis_flash_info_free(&info);
+    return n;
+}
+
+static int factory_reset(metallica_mis_tls_t *tls, unsigned char *rsp) {
+    unsigned char wipe[1 + 0x61] = { 0x10 };
+    if (cmd_ok(tls, vfs7552_reset_blob, vfs7552_reset_blob_len, rsp, "reset blob") < 0) return -1;
+    if (cmd_ok(tls, wipe, sizeof(wipe), rsp, "factory reset") < 0) return -1;
+    return reboot_sensor(tls, rsp);
+}
+
+static int write_enable(metallica_mis_tls_t *tls, unsigned char *rsp) {
+    return cmd_ok(tls, vfs7552_db_write_enable, vfs7552_db_write_enable_len, rsp,
+                  "write enable") < 0 ? -1 : 0;
+}
+
+static int erase_partition(metallica_mis_tls_t *tls, uint8_t id, unsigned char *rsp) {
+    unsigned char cmd[2] = { 0x3f, id };
+    if (write_enable(tls, rsp) != 0) return -1;
+    int ok = cmd_ok(tls, cmd, sizeof(cmd), rsp, "erase partition") >= 0;
+    int clean = metallica_mis_flash_call_cleanups(tls) == 0;
+    return ok && clean ? 0 : -1;
+}
+
+static int write_identity(metallica_mis_tls_t *tls, const unsigned char *data, size_t len,
+                          unsigned char *rsp) {
+    /* 0x41, partition 1, 1, 0 (u16), address 0 (u32), length (u32), data */
+    unsigned char *cmd = calloc(1, 13 + len);
+    if (!cmd) return -1;
+    cmd[0] = 0x41; cmd[1] = 1; cmd[2] = 1;
+    cmd[9] = len & 0xff; cmd[10] = (len >> 8) & 0xff;
+    memcpy(cmd + 13, data, len);
+    int ok = write_enable(tls, rsp) == 0 &&
+             cmd_ok(tls, cmd, 13 + len, rsp, "write identity") >= 0;
+    int clean = metallica_mis_flash_call_cleanups(tls) == 0;
+    free(cmd);
+    return ok && clean ? 0 : -1;
+}
+
+static int pair(metallica_mis_tls_t *tls, metallica_mis_identity_t *id, unsigned char *rsp) {
+    int rc = -1;
+    EC_KEY *key = NULL;
+    unsigned char *enc = NULL;
+    size_t enc_len = 0;
+    unsigned char psk_enc[METALLICA_MIS_PRF_KEYLEN], psk_val[METALLICA_MIS_PRF_KEYLEN];
+    unsigned char tls_flash[0x1000];
+    metallica_mis_flash_info_t info;
+
+    if (metallica_mis_get_flash_info(tls, &info) != 0) return -1;
+
+    if (cmd_ok(tls, vfs7552_reset_blob, vfs7552_reset_blob_len, rsp, "reset blob") < 0) goto done;
+    key = metallica_mis_generate_client_keypair();
+    if (!key) goto done;
+
+    printf("Writing the partition table...\n");
+    if (metallica_mis_partition_flash(tls, id, &info, vfs7552_flash_layout,
+                                      sizeof(vfs7552_flash_layout) / sizeof(vfs7552_flash_layout[0]),
+                                      vfs7552_partition_signature, vfs7552_partition_signature_len,
+                                      key) != 0)
+        goto done;
+
+    {
+        static const unsigned char cmd50[] = { 0x50 };
+        int n = cmd_ok(tls, cmd50, sizeof(cmd50), rsp, "read device key");
+        int clean = metallica_mis_flash_call_cleanups(tls) == 0;
+        if (n < 6 + 400 || !clean) goto done;
+        uint32_t l = rsp[2] | (rsp[3] << 8) | ((uint32_t)rsp[4] << 16) | ((uint32_t)rsp[5] << 24);
+        if (l != (uint32_t)(n - 2)) {
+            fprintf(stderr, "vfs7552: device key reply length mismatch\n");
+            goto done;
+        }
+        if (metallica_mis_handle_ecdh(id, rsp + n - 400, 400) != 0) goto done;
+    }
+
+    metallica_mis_set_hwkey(HOST_PRODUCT, HOST_SERIAL, psk_enc, psk_val);
+    if (metallica_mis_encrypt_key(key, psk_enc, psk_val, &enc, &enc_len) != 0) goto done;
+    if (metallica_mis_handle_priv(id, psk_enc, psk_val, enc, enc_len) != 0) goto done;
+
+    printf("Opening a secure session...\n");
+    if (metallica_mis_tls_open(tls, id) != 0) goto done;
+
+    printf("Erasing the new partitions...\n");
+    static const uint8_t order[] = { 1, 2, 3, 6, 4 };
+    for (size_t i = 0; i < sizeof(order); i++)
+        if (erase_partition(tls, order[i], rsp) != 0) goto done;
+
+    printf("Saving the pairing...\n");
+    if (metallica_mis_make_tls_flash(id, tls_flash) != 0) goto done;
+    if (write_identity(tls, tls_flash, sizeof(tls_flash), rsp) != 0) goto done;
+    {
+        static unsigned char back[0x1000];
+        if (metallica_mis_read_tls_flash(tls, back) != 0 ||
+            memcmp(back, tls_flash, sizeof(back)) != 0) {
+            fprintf(stderr, "vfs7552: read-back of the pairing data does not match\n");
+            goto done;
+        }
+    }
+    rc = 0;
+
+done:
+    if (key) EC_KEY_free(key);
+    free(enc);
+    metallica_mis_flash_info_free(&info);
+    return rc;
+}
+
+static int confirmed(void) {
+    char line[32];
+    printf("\nVFS7552 pairing (EXPERIMENTAL, never run on real hardware)\n\n"
+           "  - The sensor is factory reset. Every fingerprint on it is ERASED,\n"
+           "    including Windows Hello. Set up Windows Hello again afterwards.\n"
+           "  - If it fails part way, the sensor stays unpaired until a later run.\n"
+           "  - Have your Windows PIN or password ready.\n\n"
+           "Type ERASE to continue: ");
+    fflush(stdout);
+    if (!fgets(line, sizeof(line), stdin)) return 0;
+    line[strcspn(line, "\r\n")] = '\0';
+    return strcmp(line, "ERASE") == 0;
+}
+
+int vfs7552_pair_run(int debug) {
+    dev_t_7552 d = { 0 };
+    metallica_mis_tls_t tls;
+    metallica_mis_identity_t id = { 0 };
+    unsigned char *rsp = NULL;
+    int tls_ready = 0, rc = 1, parts;
+
+    if (libusb_init(&d.ctx) < 0) return 1;
+    if (debug) libusb_set_option(d.ctx, LIBUSB_OPTION_LOG_LEVEL, LIBUSB_LOG_LEVEL_DEBUG);
+    if (dev_open(&d) != 0) {
+        fprintf(stderr, "vfs7552: sensor 138a:0092 not found or busy\n");
+        rc = 2;
+        goto done;
+    }
+    if (!confirmed()) {
+        printf("Cancelled, nothing was sent to the sensor.\n");
+        rc = 3;
+        goto done;
+    }
+
+    rsp = malloc(RSP_MAX);
+    if (!rsp || metallica_mis_tls_init(&tls, transport, &d, HOST_PRODUCT, HOST_SERIAL) != 0) goto done;
+    tls_ready = 1;
+
+    if (send_init(&tls, rsp) != 0) {
+        /* Usually a stale session: reset the device and try once more. */
+        libusb_reset_device(d.h);
+        if (dev_reopen(&d) != 0 || send_init(&tls, rsp) != 0) goto done;
+    }
+
+    parts = partition_count(&tls);
+    if (parts < 0) goto done;
+    if (parts > 0) {
+        printf("Sensor has %d partitions, factory resetting...\n", parts);
+        if (factory_reset(&tls, rsp) != 0 || dev_reopen(&d) != 0 || send_init(&tls, rsp) != 0)
+            goto done;
+        parts = partition_count(&tls);
+        if (parts != 0) {
+            fprintf(stderr, "vfs7552: factory reset left %d partitions, stopping\n", parts);
+            goto done;
+        }
+    }
+
+    if (pair(&tls, &id, rsp) != 0) goto done;
+    if (reboot_sensor(&tls, rsp) != 0) goto done;
+    rc = 0;
+
+done:
+    if (rc == 0) printf("\nPairing done. The sensor is rebooting. Firmware upload is the next step.\n");
+    else if (rc == 1) fprintf(stderr, "\nPairing FAILED. Send this whole output.\n");
+    if (tls_ready) metallica_mis_tls_free(&tls);
+    if (id.priv_key) EC_KEY_free(id.priv_key);
+    if (id.device_ecdh_pub) EC_KEY_free(id.device_ecdh_pub);
+    free(id.priv_blob);
+    free(id.ecdh_blob);
+    free(id.tls_cert);
+    free(rsp);
+    dev_close(&d);
+    if (d.ctx) libusb_exit(d.ctx);
+    return rc;
+}
