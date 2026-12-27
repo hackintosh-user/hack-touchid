@@ -8092,6 +8092,37 @@ static void check_for_client_update(void) {
  * Prints its own message and returns false when there is nothing to do
  * (no internet, unreadable version, already current). Returns true with
  * *local and *remote filled in when a newer version or build exists. */
+/* update-blacklist.txt lists builds with known problems ("branch build reason"
+ * per line). It is read fresh from the repo before an unattended install. It
+ * lives on active-development until the automatic updater reaches main.
+ * Returns true and fills reason when branch/build is listed. A file that
+ * cannot be fetched counts as not listed here, because a person asked for this
+ * update; the background updater will have to treat that as "do not install". */
+#define UPDATE_BLACKLIST_BRANCH "active-development"
+static bool update_is_blacklisted(const char *branch, const char *build,
+                                  char *reason, size_t reason_size) {
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "curl -fsSL -m 5 '%s/%s/update-blacklist.txt' 2>/dev/null",
+             UPDATE_RAW_BASE_URL, UPDATE_BLACKLIST_BRANCH);
+    FILE *fp = popen(cmd, "r");
+    if (!fp) return false;
+
+    char line[256];
+    bool listed = false;
+    while (fgets(line, sizeof(line), fp)) {
+        char b[64], n[32];
+        int at = 0;
+        if (line[0] == '#' || sscanf(line, "%63s %31s %n", b, n, &at) != 2) continue;
+        if (strcmp(b, branch) != 0 || strcasecmp(n, build) != 0) continue;
+        line[strcspn(line, "\r\n")] = '\0';
+        snprintf(reason, reason_size, "%s", at > 0 ? line + at : "");
+        listed = true;
+        /* keep reading so curl is not cut off mid download */
+    }
+    pclose(fp);
+    return listed;
+}
+
 static bool headless_find_update(client_version_info_t *local, client_version_info_t *remote) {
     if (!g_local_version_loaded) {
         g_local_version_loaded = read_local_version_file(&g_local_version_info);
@@ -8114,6 +8145,12 @@ static bool headless_find_update(client_version_info_t *local, client_version_in
 
     if (!remote_is_newer(local, remote)) {
         printf("You are on the current release for this branch.\n");
+        return false;
+    }
+    char reason[200] = "";
+    if (update_is_blacklisted(local->branch, remote->build, reason, sizeof(reason))) {
+        printf("Build %s has a known problem and was not installed%s%s\n",
+               remote->build, reason[0] ? ": " : ".", reason);
         return false;
     }
     return true;
