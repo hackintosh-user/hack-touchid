@@ -18,6 +18,10 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 
 - New, experimental: `--test-0c4c` enrolls one finger on the sensor, after you type `ENROLL`, and verifies it. It never deletes or wipes prints. Not yet tested on hardware.
 
+### Chipsailing CS9711
+
+- New, experimental: `--capture-cs9711` reads three touches and prints image statistics. Nothing is saved, and there is no enroll or unlock yet.
+
 ### Client and updater
 
 - Client: the argument list passed through the sudo re-exec now has room for 40 entries (it was 32, which was close to full).
