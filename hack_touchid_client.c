@@ -62,6 +62,7 @@
 #include "vfs5011_led.h"
 #include "hack-touchid-matcher.h"
 #include "supported_sensors.h"
+#include "shared/expo/expo.h"
 #ifdef HT_NO_METALLICA
 /* Built for a non-Metallica sensor: no OpenSSL, no innoextract. The
  * Metallica entry points are do-nothing stubs, see ht_sensor_stubs.c. */
@@ -838,6 +839,11 @@ static bool g_fpbootd_daemon_mode = false;
  * item). Name's arbitrary -- Mohammad's pick, not short for anything
  * -- but survives the sudo re-exec the same way the other flags do. */
 static bool g_diag_pid_mode = false;
+
+/* --stage-expo: run the walkthrough (shared/expo/) before the menu. */
+static bool g_expo_mode = false;
+/* Set when a Metallica MIS verify matches, so the walkthrough can gate Deploy. */
+static bool g_last_verify_matched = false;
 
 /* Set by argv parsing in main() when "--list-records" / "--wipe-records"
  * is passed. Headless, same pattern as --diag-pid: lists (or wipes) the
@@ -2142,7 +2148,7 @@ static void print_menu(void) {
 
     char verify_note[24];
     snprintf(verify_note, sizeof(verify_note), "score/%d", g_match_threshold);
-    ui_item_t auth[4], tools[4], sys_l[4], sys_r[4];
+    ui_item_t auth[4], tools[4], sys_l[5], sys_r[4];
     int na = 0, nt = 0;
     auth[na++] = (ui_item_t){ "1", "Enroll a Finger", NULL, false };
     auth[na++] = (ui_item_t){ "2", "Verify Fingerprint", verify_note, false };
@@ -2175,7 +2181,8 @@ static void print_menu(void) {
     sys_r[1] = (ui_item_t){ "A", "About", NULL, false };
     sys_r[2] = (ui_item_t){ "H", "Help", NULL, false };
     sys_r[3] = (ui_item_t){ "Q", "Quit", NULL, false };
-    ui_two_cols("SYSTEM", "HELP AND MORE", sys_l, 4, sys_r, 4);
+    sys_l[4] = (ui_item_t){ "W", "Setup Walkthrough", NULL, false };
+    ui_two_cols("SYSTEM", "HELP AND MORE", sys_l, 5, sys_r, 4);
     printf("\n");
 
     printf(" ");
@@ -2220,6 +2227,7 @@ static void print_usage(void) {
     printf("  -h, --help          Show this help and exit\n");
     printf("  -v, --version       Show client version, build, branch, daemon, FPOV and Fpbootd versions\n");
     printf("  --q, --quiet        Skip the verbose boot log\n");
+    printf("  --stage-expo        Step by step setup walkthrough, then the menu\n");
     printf("  --deploy-agent      Headless (re)install of the daemon, no menu\n");
     printf("  --diag-pid          Print a diagnostic report and exit\n");
     printf("  --check-updates     Check for a client update, offer [A] changelog / [Y] install / [N] cancel\n");
@@ -3565,6 +3573,7 @@ static void do_verify_metallica(void) {
     fflush(stdout);
     g_mmis_stderr_to_log = true;
     int rc = mmis_run_with_host_identity(mmis_verify_action);
+    g_last_verify_matched = (rc == 0);
     g_mmis_stderr_to_log = false;
     if (rc == 0) {
         g_mmis_prints_present = true;
@@ -9363,6 +9372,50 @@ static int run_cs9711_tools(void) {
 #endif
 }
 
+/* ---- walkthrough glue: each step is the same call the menu makes ---- */
+static void expo_step_pair(void)      { do_pair_metallica_mis(); }
+static void expo_step_calibrate(void) { do_calibrate_metallica_mis(); }
+static void expo_step_enroll(void) {
+    sensor_yield_begin();
+    do_enroll();
+    sensor_yield_end();
+}
+static int expo_step_verify(void) {
+    g_last_verify_matched = false;
+    sensor_yield_begin();
+    int rc = do_verify();
+    sensor_yield_end();
+    /* Metallica MIS returns 0 even without a match, so use its own result. */
+    if (is_metallica_mis_sensor(g_detected_sensor)) return g_last_verify_matched;
+    return rc == 0;
+}
+static int expo_step_deploy(void) {
+    return deploy_bar_usable() ? do_deploy_with_bar() : do_deploy();
+}
+static void expo_step_settings(void) { do_settings_menu(); }
+
+static void run_expo(int first_launch) {
+    const hack_touchid_sensor_t *d = g_detected_sensor;
+    int mis = d && is_metallica_mis_sensor(d);
+    expo_ops_t ops = {
+        .sensor_name = d ? d->display_name : NULL,
+        .vid         = d ? d->vid : 0,
+        .pid         = d ? d->pid : 0,
+        .can_enroll  = mis || sensor_can_enroll_verify(d),
+        .can_deploy  = d && d->backend_available,
+        .pair        = mis ? expo_step_pair : NULL,
+        .calibrate   = mis ? expo_step_calibrate : NULL,
+        .enroll      = expo_step_enroll,
+        .verify      = expo_step_verify,
+        .deploy      = expo_step_deploy,
+        .settings    = expo_step_settings,
+    };
+    expo_run(&ops, first_launch);
+    printf("Press Return to go to the main menu...");
+    fflush(stdout);
+    getchar();
+}
+
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--capture-elan") == 0) {
@@ -9468,6 +9521,10 @@ int main(int argc, char **argv) {
             g_capture_cs9711_mode = true;
             g_verbose_boot = false;
         }
+        if (strcmp(argv[i], "--stage-expo") == 0) {
+            g_expo_mode = true;
+            g_verbose_boot = false;
+        }
         if (strcmp(argv[i], "--probe-egis") == 0) {
             g_probe_egis_mode = true;
             g_verbose_boot = false;
@@ -9569,6 +9626,7 @@ int main(int argc, char **argv) {
         if (g_force_pane_mode) sudo_argv[ai++] = "--pane";
         if (g_deploy_agent_mode) sudo_argv[ai++] = "--deploy-agent";
         if (g_diag_pid_mode) sudo_argv[ai++] = "--diag-pid";
+        if (g_expo_mode) sudo_argv[ai++] = "--stage-expo";
         if (g_check_updates_mode) sudo_argv[ai++] = "--check-updates";
         if (g_menu_updater_mode) sudo_argv[ai++] = "--menu-updater";
         if (g_metallica_mis_force_pair) sudo_argv[ai++] = "--force-pair";
@@ -9778,7 +9836,7 @@ int main(int argc, char **argv) {
      * the CLI menu. Updater and post-update runs never ask. */
     if (!g_check_updates_mode && !g_menu_updater_mode && !g_post_update_mode) {
         ensure_pane_installed();
-        if (offer_pane_instead_of_cli()) return 0;
+        if (!g_expo_mode && offer_pane_instead_of_cli()) return 0;
     }
 
     /* Quiet mode keeps the banner where it's always been (first thing
@@ -9860,6 +9918,18 @@ int main(int argc, char **argv) {
     printf("%sWelcome to HTID Client!%s\n\n", VFSC_BOLD, VFSC_RESET);
 
     atexit(sensor_yield_end); /* hand the sensor back even if an action exits the process */
+
+    /* Walkthrough: on request, or once on a Mac where nothing is set up yet. */
+    if (g_expo_mode) {
+        run_expo(0);
+        clear_screen_and_redraw_banner();
+    } else if (!g_post_update_mode && !g_menu_updater_mode && !g_check_updates_mode &&
+               expo_never_run() && g_detected_sensor && isatty(STDIN_FILENO) &&
+               (is_metallica_mis_sensor(g_detected_sensor) || sensor_can_enroll_verify(g_detected_sensor)) &&
+               !is_auth_service_deployed()) {
+        run_expo(1);
+        clear_screen_and_redraw_banner();
+    }
 
     char line[64];
     for (;;) {
@@ -9979,6 +10049,7 @@ int main(int argc, char **argv) {
                 getchar();
                 break;
             case 'S': case 's': do_settings_menu(); break;
+            case 'W': case 'w': run_expo(0); break;
             case 'A': case 'a':
                 print_about();
                 printf("Press Return to go back to the main menu...");
