@@ -7,6 +7,10 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 
 <!-- Newest first: add new groups and new bullets at the top. -->
 
+### VFS5011
+
+- Fixed: the daemon only loaded 8 templates in total, so with two or more fingers enrolled some were partly or fully ignored. All enrolled fingers are now loaded.
+
 ### Automatic updates
 
 - New, experimental: a background updater checks your branch every 6 hours. It builds in a root only folder, redeploys, rolls back if the deploy fails and tells you the result. On by default on `main`; development branches need their own switch. Turn it off in the preference pane or Settings `[AU]`. It is installed by the next Deploy.
