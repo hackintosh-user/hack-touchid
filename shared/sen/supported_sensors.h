@@ -204,6 +204,20 @@ static const hack_touchid_sensor_t HACK_TOUCHID_SENSORS[] = {
         .backend_available    = 0,
     },
     {
+        /* Synaptics VFS7552, 138a:00ab (GitHub issue #13, HP EliteBook 1030
+         * x360 G3). Same bcdDevice (0x0164) as 0092. Only the read-only
+         * probe (--probe-7552) covers it so far. */
+        .family              = "vfs7552",
+        .deps_build          = HT_DEP_LIBUSB | HT_DEP_OPENSSL,
+        .deps_runtime        = HT_DEP_LIBUSB | HT_DEP_OPENSSL | HT_DEP_SEVENZIP,
+        .display_name        = "Synaptics VFS7552",
+        .vid                  = 0x138a,
+        .pid                  = 0x00ab,
+        .daemon_binary_name   = "vfs7552_daemon",
+        .install_script_name  = "vfs7552/vfs7552_agent_install.sh",
+        .backend_available    = 0,
+    },
+    {
         /* EGIS ETU905A80-E, 1c7a:05a1 (GitHub issue #15, reporter has a
          * Samsung Galaxy Book3 Ultra). Match-on-chip: the sensor enrolls and
          * matches by itself, like the Metallica MIS rows. libfprint's egismoc
