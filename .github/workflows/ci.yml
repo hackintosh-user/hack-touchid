@@ -66,7 +66,7 @@ jobs:
             metallica/metallica_mis_agent.c \
             vfs7552/vfs7552_probe.c vfs7552/vfs7552_firmware.c \
             vfs7552/vfs7552_pair.c vfs7552/vfs7552_pairing_data.c \
-            elan/elan_capture.c elan/elan_capture_test.c \
+            elan/elan_capture.c elan/elan_capture_test.c elan/elan_match_test.c \
             egis/egis_probe.c \
             elanmoc2/elanmoc2_probe.c \
             goodix/goodix_probe.c \
@@ -126,6 +126,7 @@ jobs:
           test -x ./hack-touchid
           test -x ./elan_capture_test
           ./elan_capture_test --help
+          ./elan_match_test --self-test
           test -x ./vfs5011_daemon
           test -x ./metallica_mis_daemon
           test -x ./metallica_mis_agent
