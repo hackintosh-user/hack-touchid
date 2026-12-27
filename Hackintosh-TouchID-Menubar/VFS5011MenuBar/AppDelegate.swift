@@ -234,6 +234,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     private var suppressedEpisode = false
     private let rearmGraceSeconds: TimeInterval = 4.0
     private var clientUpdateTimer: Timer?
+    private var updateResultTimer: Timer?
     private var aboutWindow: NSWindow?
     private var scanningEnabled: Bool = true {
         didSet { updateMenuForCurrentState() }
@@ -299,6 +300,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         // app on its own.
         checkDaemonHealth()
         scheduleClientUpdateChecks()
+        showUpdateResult()
+        updateResultTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            self?.showUpdateResult()
+        }
         NSWorkspace.shared.notificationCenter.addObserver(
             self,
             selector: #selector(handleWake),
@@ -316,6 +321,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 
     @objc private func handleWake() {
+        showUpdateResult()
         checkDaemonHealth()
         checkForClientUpdate()
         handleScreensWake()
@@ -415,6 +421,104 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 
     // MARK: - Status item / menu
+
+    // MARK: - Automatic update result
+    //
+    // The root updater leaves its last result in a file. It shows as items at the
+    // top of the menu until dismissed, plus one notification per result.
+
+    private let updateResultPath = "/Library/Application Support/HackTouchID/update-result"
+    private let updateResultTag = 200
+
+    private func readUpdateResult() -> [String: String]? {
+        guard let text = try? String(contentsOfFile: updateResultPath, encoding: .utf8) else { return nil }
+        var fields: [String: String] = [:]
+        for line in text.split(separator: "\n") {
+            let parts = line.split(separator: "=", maxSplits: 1).map(String.init)
+            if parts.count == 2 { fields[parts[0]] = parts[1] }
+        }
+        return fields["id"] == nil || fields["kind"] == nil ? nil : fields
+    }
+
+    private func updateResultText(_ result: [String: String]) -> String {
+        switch result["kind"] {
+        case "success": return "HTID was updated successfully! (build \(result["build"] ?? "?"))"
+        case "broken": return "HTID update failed and was not restored. Press 3 in the client."
+        default: return "HTID update failed to install. Your client is on the previous version."
+        }
+    }
+
+    private func showUpdateResult() {
+        guard let menu = statusItem.menu else { return }
+        while let old = menu.item(withTag: updateResultTag) { menu.removeItem(old) }
+        guard let result = readUpdateResult(), let id = result["id"],
+              id != UserDefaults.standard.string(forKey: "dismissedUpdateResult") else { return }
+
+        let succeeded = result["kind"] == "success"
+        var items: [(String, Selector?)] = [(updateResultText(result), nil)]
+        if succeeded {
+            items.append(("Launch Client", #selector(launchClientTapped)))
+            items.append(("Changelog", #selector(changelogTapped)))
+        } else {
+            items.append(("Show Log", #selector(showUpdateLogTapped)))
+            if result["kind"] == "broken" { items.append(("Launch Client", #selector(launchClientTapped))) }
+        }
+        items.append(("Dismiss", #selector(dismissUpdateResultTapped)))
+
+        var index = 0
+        for (title, action) in items {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.isEnabled = action != nil
+            item.tag = updateResultTag
+            menu.insertItem(item, at: index)
+            index += 1
+        }
+        let separator = NSMenuItem.separator()
+        separator.tag = updateResultTag
+        menu.insertItem(separator, at: index)
+
+        if id != UserDefaults.standard.string(forKey: "notifiedUpdateResult") {
+            UserDefaults.standard.set(id, forKey: "notifiedUpdateResult")
+            let content = UNMutableNotificationContent()
+            content.title = "Hackintosh Touch-ID"
+            content.body = updateResultText(result)
+            content.categoryIdentifier = succeeded ? "htid.updated" : "htid.updatefailed"
+            UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: "update-result-\(id)", content: content, trigger: nil))
+        }
+    }
+
+    @objc private func launchClientTapped() {
+        let fileURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("HTID-Client.command")
+        do {
+            try "#!/bin/zsh\nexport PATH=\"/usr/local/bin:$PATH\"\nclear\nsudo hack-touchid\n"
+                .write(to: fileURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fileURL.path)
+            NSWorkspace.shared.open(fileURL)
+        } catch {
+            NSSound.beep()
+        }
+    }
+
+    @objc private func changelogTapped() {
+        let raw = readUpdateResult()?["branch"] ?? "main"
+        let branch = raw.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "main"
+        if let url = URL(string: "https://github.com/hackintosh-user/hack-touchid/blob/\(branch)/CHANGELOG.md") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func showUpdateLogTapped() {
+        NSWorkspace.shared.open([URL(fileURLWithPath: "/Library/Logs/htid-autoupdate.log")],
+                                withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
+                                configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    @objc private func dismissUpdateResultTapped() {
+        UserDefaults.standard.set(readUpdateResult()?["id"], forKey: "dismissedUpdateResult")
+        showUpdateResult()
+    }
 
     private func setupStatusItem() {
         // variableLength (not squareLength) lets the item size itself to
@@ -686,7 +790,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             intentIdentifiers: [],
             options: []
         )
-        UNUserNotificationCenter.current().setNotificationCategories([category, updateCategory])
+        let updatedCategory = UNNotificationCategory(
+            identifier: "htid.updated",
+            actions: [UNNotificationAction(identifier: "htid.launch", title: "Launch Client", options: [.foreground]),
+                      UNNotificationAction(identifier: "htid.changelog", title: "Changelog", options: [.foreground])],
+            intentIdentifiers: [],
+            options: []
+        )
+        let failedCategory = UNNotificationCategory(
+            identifier: "htid.updatefailed",
+            actions: [UNNotificationAction(identifier: "htid.log", title: "Show Log", options: [.foreground])],
+            intentIdentifiers: [],
+            options: []
+        )
+        UNUserNotificationCenter.current().setNotificationCategories([category, updateCategory,
+                                                                      updatedCategory, failedCategory])
         UNUserNotificationCenter.current().delegate = self
     }
 
@@ -945,6 +1063,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         if response.notification.request.content.categoryIdentifier == clientUpdateCategoryID,
            response.actionIdentifier == clientUpdateActionID {
             launchClientUpdaterInTerminal()
+        }
+        switch response.actionIdentifier {
+        case "htid.launch": launchClientTapped()
+        case "htid.changelog": changelogTapped()
+        case "htid.log": showUpdateLogTapped()
+        default: break
         }
         completionHandler()
     }
