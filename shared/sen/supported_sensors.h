@@ -190,12 +190,12 @@ static const hack_touchid_sensor_t HACK_TOUCHID_SENSORS[] = {
          * blobs, per python-validity's device/0092 branch. Its own family
          * so only this sensor's users ever install 7-Zip. Nov 2026: only
          * the read-only probe exists (hack-touchid --probe-7552 and
-         * --fetch-fw-7552, see vfs7552/); no OpenSSL is linked yet, it
-         * joins deps_build when pairing/TLS is ported. backend_available
+         * --fetch-fw-7552, see vfs7552/). --pair-7552 (experimental) reuses
+         * the Metallica TLS code, hence OpenSSL. backend_available
          * stays 0 until real hardware has confirmed enroll and verify. */
         .family              = "vfs7552",
-        .deps_build          = HT_DEP_LIBUSB,
-        .deps_runtime        = HT_DEP_LIBUSB | HT_DEP_SEVENZIP,
+        .deps_build          = HT_DEP_LIBUSB | HT_DEP_OPENSSL,
+        .deps_runtime        = HT_DEP_LIBUSB | HT_DEP_OPENSSL | HT_DEP_SEVENZIP,
         .display_name        = "Synaptics VFS7552",
         .vid                  = 0x138a,
         .pid                  = 0x0092,
