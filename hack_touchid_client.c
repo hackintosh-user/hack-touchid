@@ -2231,7 +2231,7 @@ static void print_usage(void) {
     printf("  --verify-test       Metallica MIS: calibrate, touch once, match against a print saved by\n");
     printf("                      --enroll-test and exit (experimental, run with --debug)\n");
     printf("  --capture-elan      ELAN 04f3:0c6e: capture statistics only, no auth setup or image save\n");
-    printf("  --probe-7552        VFS7552 (138a:0092): read-only USB probe and exit (tester tool, run with --debug)\n");
+    printf("  --probe-7552        VFS7552 (138a:0092, 138a:00ab): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --fetch-fw-7552     VFS7552: download HP's SoftPaq, verify it and extract the firmware, then exit\n");
     printf("  --pair-7552         VFS7552: factory reset and pair the sensor (ERASES its fingerprints, asks first)\n");
     printf("  --probe-egis        EGIS ETU905A80-E (1c7a:05a1): read-only USB probe and exit (tester tool, run with --debug)\n");
