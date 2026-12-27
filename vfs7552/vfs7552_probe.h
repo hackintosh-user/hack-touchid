@@ -18,6 +18,9 @@
 
 #define VFS7552_VID 0x138a
 #define VFS7552_PID 0x0092
+/* Same marketing name, different ID (issue #13). Probe only: pairing still
+ * accepts 0092 alone. */
+#define VFS7552_PID_00AB 0x00ab
 
 /* Returns 0 if the sensor answered RomInfo, 1 if it was found but did not
  * answer (or could not be claimed), 2 if it was not found at all, 3 on a

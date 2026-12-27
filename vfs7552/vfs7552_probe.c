@@ -198,7 +198,7 @@ static void probe_identity_and_flash(libusb_device_handle *h, uint8_t ep_out, ui
 
 int vfs7552_probe_run(int debug) {
     g_dbg = debug;
-    printf("VFS7552 probe (138a:0092), read-only, nothing is written to the sensor's flash\n");
+    printf("VFS7552 probe (138a:0092 / 138a:00ab), read-only, nothing is written to the sensor's flash\n");
 
     libusb_context *ctx = NULL;
     if (libusb_init(&ctx) < 0) {
@@ -214,10 +214,10 @@ int vfs7552_probe_run(int debug) {
     for (ssize_t i = 0; i < n; i++) {
         struct libusb_device_descriptor d;
         if (libusb_get_device_descriptor(list[i], &d) != 0) continue;
-        if (d.idVendor == VFS7552_VID && d.idProduct == VFS7552_PID) { found = list[i]; break; }
+        if (d.idVendor == VFS7552_VID && (d.idProduct == VFS7552_PID || d.idProduct == VFS7552_PID_00AB)) { found = list[i]; break; }
     }
     if (!found) {
-        printf("sensor 138a:0092 not found on the USB bus.\n"
+        printf("sensor 138a:0092 or 138a:00ab not found on the USB bus.\n"
                "Check that it shows up in System Information > USB and is powered in your USBMap.\n");
         libusb_free_device_list(list, 1);
         libusb_exit(ctx);
