@@ -181,8 +181,8 @@ echo "== Building client + daemon from source =="
 ./scripts/build.sh --sensor "$FAMILIES"
 
 if [ "$FAMILIES" = "elan" ]; then
-    echo "ELAN is capture-test-only: run ./hack-touchid --capture-elan."
-    echo "No enrollment, verification, deployment or authentication agent is available yet."
+    echo "ELAN is test-only: run ./hack-touchid --capture-elan, or ./elan_match_test."
+    echo "Nothing is saved; no deployment or authentication agent is available yet."
     exit 0
 fi
 
