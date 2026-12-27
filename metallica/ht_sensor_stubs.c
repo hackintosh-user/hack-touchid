@@ -16,7 +16,9 @@ const char *g_metallica_mis_host_product_override = NULL;
 const char *g_metallica_mis_host_serial_override = NULL;
 int g_metallica_mis_session_rebooted = 0;
 int g_metallica_mis_session_fail = 0;
+#ifndef HT_WITH_VFS7552 /* VFS7552 builds link metallica_mis_debug.c, which defines it */
 int g_metallica_mis_debug = 0;
+#endif
 
 static void not_built(void) {
     fprintf(stderr,
