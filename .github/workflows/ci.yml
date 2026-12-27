@@ -68,7 +68,7 @@ jobs:
             vfs7552/vfs7552_pair.c vfs7552/vfs7552_pairing_data.c \
             elan/elan_capture.c elan/elan_capture_test.c elan/elan_match_test.c \
             egis/egis_probe.c \
-            elanmoc2/elanmoc2_probe.c \
+            elanmoc2/elanmoc2_probe.c elanmoc2/elanmoc2_test.c \
             goodix/goodix_probe.c \
             cs9711/cs9711_probe.c \
             bcm5880/bcm5880_probe.c \
