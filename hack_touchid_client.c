@@ -1143,6 +1143,10 @@ static void init_exec_dir(const char *argv0) {
  * fails boot over this -- if /usr/local/bin doesn't exist or isn't
  * writable for some unusual reason, this just silently does nothing. */
 static void ensure_path_symlink(void) {
+    /* The automatic updater deploys from its own release folder, which moves
+     * afterwards. It points the link at the real client folder itself. */
+    if (getenv("HTID_AUTOUPDATE")) return;
+
     char self_path[PATH_MAX];
     snprintf(self_path, sizeof(self_path), "%s/hack-touchid", g_exec_dir);
 
