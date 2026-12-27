@@ -7,6 +7,10 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 
 <!-- Newest first: add new groups and new bullets at the top. -->
 
+### First launch walkthrough
+
+- New: a step by step setup (sensor, pair and calibrate where the sensor needs it, enroll, verify, deploy, settings). It is offered once on a Mac with nothing deployed, and runs again with `[W]` or `--stage-expo`. It remembers where you stopped.
+
 ### VFS7552 (138a:0092)
 
 - `--probe-7552` now also detects `138a:00ab` (HP EliteBook 1030 x360 G3, #13). Read-only; pairing is still `0092` only.
