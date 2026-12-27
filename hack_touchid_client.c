@@ -81,6 +81,7 @@
  * in when the build includes the vfs7552 family, see scripts/build_client.sh. */
 #include "vfs7552_probe.h"
 #include "vfs7552_firmware.h"
+#include "vfs7552_pair.h"
 #endif
 #ifdef HT_WITH_EGIS
 /* EGIS ETU905A80-E (1c7a:05a1): libusb-only read-only probe. Only compiled in
@@ -867,6 +868,7 @@ static bool g_verify_test_mode = false;
  * Both survive the sudo re-exec. */
 static bool g_probe_7552_mode = false;
 static bool g_fetch_fw_7552_mode = false;
+static bool g_pair_7552_mode = false; /* --pair-7552: destructive, asks first */
 
 /* Set by argv parsing in main() for the EGIS ETU905A80-E (1c7a:05a1) tester
  * flag. --probe-egis: read-only USB probe (descriptors, start-up control reads
@@ -2231,6 +2233,7 @@ static void print_usage(void) {
     printf("  --capture-elan      ELAN 04f3:0c6e: capture statistics only, no auth setup or image save\n");
     printf("  --probe-7552        VFS7552 (138a:0092): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --fetch-fw-7552     VFS7552: download HP's SoftPaq, verify it and extract the firmware, then exit\n");
+    printf("  --pair-7552         VFS7552: factory reset and pair the sensor (ERASES its fingerprints, asks first)\n");
     printf("  --probe-egis        EGIS ETU905A80-E (1c7a:05a1): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --probe-0c4c        ELAN WBF (04f3:0c4c, 04f3:0c00): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --probe-0c4c-fingers  Same probe, plus the stored user ID of each enrolled finger (read-only)\n");
@@ -9261,6 +9264,7 @@ static int run_vfs7552_tools(void) {
                                               : "not downloaded yet (run --fetch-fw-7552, not needed for this probe)");
         rc = vfs7552_probe_run(g_metallica_mis_debug);
     }
+    if (g_pair_7552_mode) rc = vfs7552_pair_run(g_metallica_mis_debug);
     return rc;
 #else
     vfsc_warn("This build has no VFS7552 support (it was built for a different sensor).\n");
@@ -9440,6 +9444,10 @@ int main(int argc, char **argv) {
             g_fetch_fw_7552_mode = true;
             g_verbose_boot = false;
         }
+        if (strcmp(argv[i], "--pair-7552") == 0) {
+            g_pair_7552_mode = true;
+            g_verbose_boot = false;
+        }
         if (strcmp(argv[i], "--probe-egis") == 0) {
             g_probe_egis_mode = true;
             g_verbose_boot = false;
@@ -9552,6 +9560,7 @@ int main(int argc, char **argv) {
         if (g_verify_test_mode) sudo_argv[ai++] = "--verify-test";
         if (g_probe_7552_mode) sudo_argv[ai++] = "--probe-7552";
         if (g_fetch_fw_7552_mode) sudo_argv[ai++] = "--fetch-fw-7552";
+        if (g_pair_7552_mode) sudo_argv[ai++] = "--pair-7552";
         if (g_probe_egis_mode) sudo_argv[ai++] = "--probe-egis";
         if (g_probe_0c4c_fingers) sudo_argv[ai++] = "--probe-0c4c-fingers";
         else if (g_probe_0c4c_mode) sudo_argv[ai++] = "--probe-0c4c";
@@ -9673,7 +9682,7 @@ int main(int argc, char **argv) {
     /* --probe-7552 / --fetch-fw-7552: VFS7552 tester tools. They talk to the
      * USB device (or just fetch the firmware) and never touch the menu, the
      * daemon or any stored print, so they dispatch before everything else. */
-    if (g_probe_7552_mode || g_fetch_fw_7552_mode) {
+    if (g_probe_7552_mode || g_fetch_fw_7552_mode || g_pair_7552_mode) {
         return run_vfs7552_tools();
     }
 
