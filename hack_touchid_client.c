@@ -7097,6 +7097,8 @@ static bool download_build_and_swap_update(const char *branch, bool relaunch,
  *   - If the top section IS the local version (a beta build bump where
  *     VERSION= didn't move), only its newest UPDATE_CL_BUILD_LINES
  *     bullets print -- CHANGELOG.md is newest-first.
+ *   - "## Unreleased" follows the same rule, so add new "###" groups and new
+ *     bullets at the TOP.
  *   - Total output is capped at UPDATE_CL_MAX_LINES, then points at the
  *     full file on GitHub.
  * Markdown noise (** and backticks) is stripped for the terminal.
@@ -7196,7 +7198,9 @@ static void print_whats_new(const char *buf, const char *branch, const char *loc
     int local_code = parse_version_code(local_version);
     printf("\n%sWhat's new%s\n", VFSC_BCYAN, VFSC_RESET);
 
-    int printed = 0, sections_shown = 0, section_bullets = 0, skip_bullets = 0;
+    int printed = 0, sections_shown = 0, section_bullets = 0;
+    const char *group = NULL; /* "### " heading waiting for its first printed bullet */
+    size_t group_len = 0;
     bool in_section = false, show_section = false, same_version = false, truncated = false;
     const char *p = buf;
     while (*p && !truncated) {
@@ -7206,21 +7210,16 @@ static void print_whats_new(const char *buf, const char *branch, const char *loc
         if (clen > 0 && p[clen - 1] == '\r') clen--;
 
         if (clen >= 13 && strncmp(p, "## Unreleased", 13) == 0) {
-            /* Development branches collect changes here, appended at the bottom, so show the
-             * LAST few bullets. */
-            int total = 0;
-            for (const char *q = eol ? eol + 1 : NULL; q && *q && strncmp(q, "## ", 3) != 0;
-                 q = strchr(q, '\n'), q = q ? q + 1 : NULL) {
-                if (strncmp(q, "- ", 2) == 0) total++;
-            }
-            skip_bullets = total > UPDATE_CL_BUILD_LINES ? total - UPDATE_CL_BUILD_LINES : 0;
+            /* Development branches collect changes here, newest first: new groups and new
+             * bullets go at the top, so show the FIRST few bullets. */
             in_section = show_section = true;
-            same_version = false;
+            same_version = true; /* same cap as a build bump */
             section_bullets = 0;
+            group = NULL;
             print_changelog_line(p + 3, clen - 3, true);
             sections_shown++;
         } else if (clen >= 4 && strncmp(p, "## v", 4) == 0) {
-            skip_bullets = 0;
+            group = NULL;
             int code = parse_version_code(p + 3);
             in_section = true;
             section_bullets = 0;
@@ -7232,13 +7231,18 @@ static void print_whats_new(const char *buf, const char *branch, const char *loc
             } else if (code >= 0 && local_code >= 0 && code < local_code) {
                 break; /* newest-first: nothing older is relevant */
             }
+        } else if (clen > 4 && strncmp(p, "### ", 4) == 0) {
+            group = p + 4;
+            group_len = clen - 4;
         } else if (in_section && show_section && clen > 2 && strncmp(p, "- ", 2) == 0) {
-            if (skip_bullets > 0) {
-                skip_bullets--;
-            } else if (printed >= UPDATE_CL_MAX_LINES ||
+            if (printed >= UPDATE_CL_MAX_LINES ||
                 (same_version && section_bullets >= UPDATE_CL_BUILD_LINES)) {
                 truncated = true;
             } else {
+                if (group) {
+                    print_changelog_line(group, group_len, true);
+                    group = NULL;
+                }
                 print_changelog_line(p, clen, false);
                 printed++;
                 section_bullets++;
