@@ -21,8 +21,12 @@ fingers/
 *.keychain
 *.pem
 
-# ELAN capture diagnostics and private optional images
+# Test and diagnostic logs
+*.log
+
+# ELAN test binaries and private optional images
 /elan_capture_test
+/elan_match_test
 /.ht_sensor_tool
 *.pgm
 
