@@ -129,7 +129,7 @@ esac
 # in when that family is part of the build, like VFS7552 above.
 case ",$FAMILIES," in
     *,cs9711,*)
-        SENSOR_SRC="$SENSOR_SRC cs9711/cs9711_probe.c"
+        SENSOR_SRC="$SENSOR_SRC cs9711/cs9711_probe.c cs9711/cs9711_capture.c"
         CFLAGS="-DHT_WITH_CS9711 $CFLAGS"
         ;;
 esac
