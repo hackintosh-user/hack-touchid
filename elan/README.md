@@ -90,6 +90,18 @@ so existing files and symlinks are never overwritten. It can contain biometric
 data. Do not attach it to a public issue or commit it. The repository ignores
 PGM files as an additional guard.
 
+## Enroll and verify test
+
+```sh
+./elan_match_test
+```
+
+Enrolls one finger 8 times, then tries it 5 times and other fingers 5 times.
+Templates stay in memory and are wiped on exit. It uses the elanpress keypoint
+matcher in `elanpress/` (Filip Spanne, LGPL-2.1-or-later, unmodified), linked
+only into this test, not into the BSD client. `--self-test` needs no sensor.
+A handful of touches is not a false accept measurement.
+
 ## Protocol regression tests
 
 ```sh
