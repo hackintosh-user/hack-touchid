@@ -5,6 +5,8 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 ---
 ## Unreleased | branch `active-development` (v2.1.0)
 
+<!-- Newest first: add new groups and new bullets at the top. -->
+
 ### VFS7552 (138a:0092)
 
 - `--probe-7552` now also detects `138a:00ab` (HP EliteBook 1030 x360 G3, #13). Read-only; pairing is still `0092` only.
@@ -24,6 +26,7 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 
 ### Client and updater
 
+- Updater: "What's new" on development branches now shows the newest Unreleased entries, with their group headings.
 - Client: the argument list passed through the sudo re-exec now has room for 40 entries (it was 32, which was close to full).
 - Updater: "What's new" now shows the Unreleased entries on development branches instead of reporting that there are none.
 - Client: the banner now shows only the version. The build number and branch have their own rows at the bottom of the main menu, under the macOS version.
