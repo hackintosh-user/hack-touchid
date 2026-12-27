@@ -14,6 +14,10 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 
 - New, experimental: `./elan_match_test` enrolls one finger in memory and verifies it, using the elanpress matcher. Nothing is saved and there is no unlock yet.
 
+### ELAN 04f3:0c4c and 0c00
+
+- New, experimental: `--test-0c4c` enrolls one finger on the sensor, after you type `ENROLL`, and verifies it. It never deletes or wipes prints. Not yet tested on hardware.
+
 ### Client and updater
 
 - Client: the argument list passed through the sudo re-exec now has room for 40 entries (it was 32, which was close to full).
