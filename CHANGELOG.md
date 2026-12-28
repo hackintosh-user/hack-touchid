@@ -7,6 +7,10 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 
 <!-- Newest first: add new groups and new bullets at the top. -->
 
+### Enrollment
+
+- Fixed: leftover letters from a longer message stayed on the enrollment progress line.
+
 ### VFS5011
 
 - Fixed: the daemon only loaded 8 templates in total, so with two or more fingers enrolled some were partly or fully ignored. All enrolled fingers are now loaded.
