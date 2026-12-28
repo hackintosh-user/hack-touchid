@@ -89,7 +89,7 @@ case ",$FAMILIES," in
         case ",$FAMILIES," in
             *,metallica,*) ;;
             *)
-                SENSOR_SRC="$SENSOR_SRC metallica/metallica_mis_tls.c metallica/metallica_mis_init_flash.c \
+                SENSOR_SRC="$SENSOR_SRC metallica/metallica_mis_tls.c metallica/mmis_rom_info.c metallica/mmis_factory_bits.c metallica/metallica_mis_init_flash.c \
                     metallica/metallica_mis_flash.c metallica/metallica_mis_blobs_9a.c metallica/metallica_mis_debug.c"
                 CFLAGS="$CFLAGS -I$HT_OPENSSL_PREFIX/include"
                 LDFLAGS="$LDFLAGS -L$HT_OPENSSL_PREFIX/lib -lssl -lcrypto"
