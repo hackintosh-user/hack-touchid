@@ -6787,7 +6787,8 @@ static void draw_enroll_bar(int good, int total, const char *status, const char 
     int filled = total > 0 ? (good * width) / total : 0;
     printf("\r  [");
     for (int i = 0; i < width; i++) putchar(i < filled ? '#' : ' ');
-    printf("] %d/%d  %s%-32s%s", good, total,
+    /* \033[K clears the rest of the line: padding missed messages over 32 characters. */
+    printf("] %d/%d  %s%s%s\033[K", good, total,
            color ? color : "", status ? status : "", VFSC_RESET);
     fflush(stdout);
 }
