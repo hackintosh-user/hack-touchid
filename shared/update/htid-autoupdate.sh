@@ -55,7 +55,7 @@ PL
 
 do_uninstall() {
     rm -f "$PLIST" "$CONF" "$BASE/autoupdate.last" "$BASE/autoupdate.build" "$BASE/update-result"
-    rm -rf "$BASE/bin" "$REL"
+    rm -rf "${BASE:?}/bin" "$REL"
     launchctl bootout "system/$LABEL" 2>/dev/null || true
 }
 
