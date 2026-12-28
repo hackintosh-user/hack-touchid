@@ -17,12 +17,15 @@
 #include <string.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <limits.h>
+#include <stdbool.h>
 
 #include <libusb.h>
 
 #include "metallica_mis_tls.h"
 #include "metallica_mis_flash.h"
 #include "metallica_mis_init_flash.h"
+#include "vfs7552_firmware.h"
 #include "vfs7552_pairing_data.h"
 #include "vfs7552_pair.h"
 #include "vfs7552_probe.h"
@@ -310,6 +313,155 @@ done:
     free(id.ecdh_blob);
     free(id.tls_cert);
     free(rsp);
+    dev_close(&d);
+    if (d.ctx) libusb_exit(d.ctx);
+    return rc;
+}
+
+/* ==================== firmware upload ==================== */
+/* python-validity: upload_fwext(). Needs a paired sensor. */
+
+#define FW_PARTITION 2
+#define FW_SIG_LEN   0x100
+#define FW_CHUNK     0x1000
+
+/* Reads the file and points body/sig past the 0x1a header marker. */
+static unsigned char *load_fwext(const char *path, const unsigned char **body,
+                                 size_t *body_len, const unsigned char **sig) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    long size = -1;
+    if (fseek(f, 0, SEEK_END) == 0) size = ftell(f);
+    unsigned char *raw = size > 0 ? malloc((size_t)size) : NULL;
+    if (!raw || fseek(f, 0, SEEK_SET) != 0 || fread(raw, 1, (size_t)size, f) != (size_t)size) {
+        fclose(f);
+        free(raw);
+        return NULL;
+    }
+    fclose(f);
+    unsigned char *mark = memchr(raw, 0x1a, (size_t)size);
+    size_t left = mark ? (size_t)size - (size_t)(mark + 1 - raw) : 0;
+    if (left <= FW_SIG_LEN) {
+        free(raw);
+        return NULL;
+    }
+    *body = mark + 1;
+    *body_len = left - FW_SIG_LEN;
+    *sig = mark + 1 + *body_len;
+    return raw;
+}
+
+static int write_fw_chunk(metallica_mis_tls_t *tls, uint32_t addr, const unsigned char *data,
+                          size_t len, unsigned char *rsp) {
+    unsigned char cmd[13 + FW_CHUNK] = { 0x41, FW_PARTITION, 1 };
+    for (int i = 0; i < 4; i++) {
+        cmd[5 + i] = (addr >> (8 * i)) & 0xff;
+        cmd[9 + i] = ((uint32_t)len >> (8 * i)) & 0xff;
+    }
+    memcpy(cmd + 13, data, len);
+    int ok = write_enable(tls, rsp) == 0 &&
+             cmd_ok(tls, cmd, 13 + len, rsp, "write firmware") >= 0;
+    int clean = metallica_mis_flash_call_cleanups(tls) == 0;
+    return ok && clean ? 0 : -1;
+}
+
+/* Returns 1 if it wrote and rebooted, 0 if already loaded, -1 on failure. */
+static int upload(metallica_mis_tls_t *tls, const unsigned char *body, size_t body_len,
+                  const unsigned char *sig, unsigned char *rsp) {
+    bool present = false;
+    metallica_mis_fw_info_t fw;
+    if (metallica_mis_get_fw_info(tls, FW_PARTITION, &present, &fw) != 0) return -1;
+    if (present) {
+        printf("Firmware %u.%u is already on the sensor.\n", fw.major, fw.minor);
+        metallica_mis_fw_info_free(&fw);
+        return 0;
+    }
+
+    uint32_t reg = 0;
+    if (metallica_mis_write_hw_reg32(tls, 0x8000205c, 7) != 0 ||
+        metallica_mis_read_hw_reg32(tls, 0x80002080, &reg) != 0)
+        return -1;
+    if (reg != 2 && reg != 3) {
+        fprintf(stderr, "vfs7552: unexpected register value %u\n", reg);
+        return -1;
+    }
+
+    printf("Writing firmware (%zu bytes)...\n", body_len);
+    for (size_t off = 0; off < body_len; off += FW_CHUNK) {
+        size_t n = body_len - off < FW_CHUNK ? body_len - off : FW_CHUNK;
+        if (write_fw_chunk(tls, (uint32_t)off, body + off, n, rsp) != 0) return -1;
+    }
+    if (metallica_mis_write_fw_signature(tls, FW_PARTITION, sig, FW_SIG_LEN) != 0) return -1;
+
+    if (metallica_mis_get_fw_info(tls, FW_PARTITION, &present, &fw) != 0 || !present) {
+        fprintf(stderr, "vfs7552: no firmware detected after upload\n");
+        return -1;
+    }
+    printf("Loaded firmware %u.%u, %zu modules.\n", fw.major, fw.minor, fw.module_count);
+    metallica_mis_fw_info_free(&fw);
+    return reboot_sensor(tls, rsp) == 0 ? 1 : -1;
+}
+
+int vfs7552_upload_fw_run(int debug) {
+    dev_t_7552 d = { 0 };
+    metallica_mis_tls_t tls;
+    metallica_mis_identity_t id = { 0 };
+    unsigned char *rsp = NULL, *raw = NULL;
+    const unsigned char *body = NULL, *sig = NULL;
+    size_t body_len = 0;
+    unsigned char psk_enc[METALLICA_MIS_PRF_KEYLEN], psk_val[METALLICA_MIS_PRF_KEYLEN];
+    static unsigned char tls_flash[0x1000];
+    char path[PATH_MAX];
+    int tls_ready = 0, rc = 1;
+
+    if (!vfs7552_firmware_is_present() && !vfs7552_firmware_fetch()) return 1;
+    if (vfs7552_firmware_path(path, sizeof(path)) != 0) return 1;
+    raw = load_fwext(path, &body, &body_len, &sig);
+    if (!raw) {
+        fprintf(stderr, "vfs7552: could not read firmware file %s\n", path);
+        return 1;
+    }
+
+    if (libusb_init(&d.ctx) < 0) goto done;
+    if (debug) libusb_set_option(d.ctx, LIBUSB_OPTION_LOG_LEVEL, LIBUSB_LOG_LEVEL_DEBUG);
+    if (dev_open(&d) != 0) {
+        fprintf(stderr, "vfs7552: sensor 138a:0092 not found or busy\n");
+        rc = 2;
+        goto done;
+    }
+
+    rsp = malloc(RSP_MAX);
+    if (!rsp || metallica_mis_tls_init(&tls, transport, &d, HOST_PRODUCT, HOST_SERIAL) != 0) goto done;
+    tls_ready = 1;
+
+    if (send_init(&tls, rsp) != 0) {
+        libusb_reset_device(d.h);
+        if (dev_reopen(&d) != 0 || send_init(&tls, rsp) != 0) goto done;
+    }
+
+    metallica_mis_set_hwkey(HOST_PRODUCT, HOST_SERIAL, psk_enc, psk_val);
+    if (metallica_mis_read_tls_flash(&tls, tls_flash) != 0 ||
+        metallica_mis_parse_tls_flash(&id, psk_enc, psk_val, tls_flash, sizeof(tls_flash)) != 0 ||
+        !id.priv_key || !id.device_ecdh_pub) {
+        fprintf(stderr, "vfs7552: no usable pairing on the sensor, run --pair-7552 first\n");
+        goto done;
+    }
+    if (metallica_mis_tls_open(&tls, &id) != 0) goto done;
+
+    if (upload(&tls, body, body_len, sig, rsp) < 0) goto done;
+    rc = 0;
+
+done:
+    if (rc == 0) printf("\nFirmware step done.\n");
+    else if (rc == 1) fprintf(stderr, "\nFirmware upload FAILED. Send this whole output.\n");
+    if (tls_ready) metallica_mis_tls_free(&tls);
+    if (id.priv_key) EC_KEY_free(id.priv_key);
+    if (id.device_ecdh_pub) EC_KEY_free(id.device_ecdh_pub);
+    free(id.priv_blob);
+    free(id.ecdh_blob);
+    free(id.tls_cert);
+    free(rsp);
+    free(raw);
     dev_close(&d);
     if (d.ctx) libusb_exit(d.ctx);
     return rc;

@@ -10,4 +10,8 @@
  * 3 if the user did not confirm. */
 int vfs7552_pair_run(int debug);
 
+/* Uploads the firmware to a paired sensor (flash partition 2). Fetches the
+ * file first if needed. Same return codes as above, without 3. */
+int vfs7552_upload_fw_run(int debug);
+
 #endif
