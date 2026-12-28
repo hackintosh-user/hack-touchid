@@ -14,4 +14,7 @@ int vfs7552_pair_run(int debug);
  * file first if needed. Same return codes as above, without 3. */
 int vfs7552_upload_fw_run(int debug);
 
+/* Read-only: prints ROM info and sensor type of a paired sensor. */
+int vfs7552_identify_run(int debug);
+
 #endif

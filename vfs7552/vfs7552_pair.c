@@ -27,6 +27,8 @@
 #include "metallica_mis_init_flash.h"
 #include "vfs7552_firmware.h"
 #include "vfs7552_pairing_data.h"
+#include "mmis_factory_bits.h"
+#include "mmis_rom_info.h"
 #include "vfs7552_pair.h"
 #include "vfs7552_probe.h"
 
@@ -402,7 +404,26 @@ static int upload(metallica_mis_tls_t *tls, const unsigned char *body, size_t bo
     return reboot_sensor(tls, rsp) == 0 ? 1 : -1;
 }
 
-int vfs7552_upload_fw_run(int debug) {
+/* Read-only: what capture needs to know about this sensor. */
+static int identify(metallica_mis_tls_t *tls, unsigned char *rsp) {
+    MmisRomInfo rom;
+    if (metallica_mis_rom_info_get(tls, &rom) != 0) return -1;
+    mmis_rom_info_print(&rom);
+
+    static const unsigned char cmd[] = { 0x75 };
+    int n = cmd_ok(tls, cmd, sizeof(cmd), rsp, "identify sensor");
+    if (n < 10) return -1;
+    printf("Identify: major 0x%04x, minor 0x%04x\n",
+           rsp[8] | (rsp[9] << 8), rsp[6] | (rsp[7] << 8));
+
+    uint32_t type = 0;
+    if (!metallica_mis_get_sensor_type(tls, &type)) return -1;
+    printf("Sensor type: 0x%x\n", type);
+    return 0;
+}
+
+/* Opens the paired session, then identifies or uploads. */
+static int session_run(int debug, bool identify_only) {
     dev_t_7552 d = { 0 };
     metallica_mis_tls_t tls;
     metallica_mis_identity_t id = { 0 };
@@ -414,10 +435,12 @@ int vfs7552_upload_fw_run(int debug) {
     char path[PATH_MAX];
     int tls_ready = 0, rc = 1;
 
-    if (!vfs7552_firmware_is_present() && !vfs7552_firmware_fetch()) return 1;
-    if (vfs7552_firmware_path(path, sizeof(path)) != 0) return 1;
-    raw = load_fwext(path, &body, &body_len, &sig);
-    if (!raw) {
+    if (!identify_only) {
+        if (!vfs7552_firmware_is_present() && !vfs7552_firmware_fetch()) return 1;
+        if (vfs7552_firmware_path(path, sizeof(path)) != 0) return 1;
+        raw = load_fwext(path, &body, &body_len, &sig);
+    }
+    if (!identify_only && !raw) {
         fprintf(stderr, "vfs7552: could not read firmware file %s\n", path);
         return 1;
     }
@@ -448,12 +471,16 @@ int vfs7552_upload_fw_run(int debug) {
     }
     if (metallica_mis_tls_open(&tls, &id) != 0) goto done;
 
-    if (upload(&tls, body, body_len, sig, rsp) < 0) goto done;
+    if (identify_only) {
+        if (identify(&tls, rsp) != 0) goto done;
+    } else if (upload(&tls, body, body_len, sig, rsp) < 0) {
+        goto done;
+    }
     rc = 0;
 
 done:
-    if (rc == 0) printf("\nFirmware step done.\n");
-    else if (rc == 1) fprintf(stderr, "\nFirmware upload FAILED. Send this whole output.\n");
+    if (rc == 0) printf("\nDone.\n");
+    else if (rc == 1) fprintf(stderr, "\nFAILED. Send this whole output.\n");
     if (tls_ready) metallica_mis_tls_free(&tls);
     if (id.priv_key) EC_KEY_free(id.priv_key);
     if (id.device_ecdh_pub) EC_KEY_free(id.device_ecdh_pub);
@@ -465,4 +492,12 @@ done:
     dev_close(&d);
     if (d.ctx) libusb_exit(d.ctx);
     return rc;
+}
+
+int vfs7552_upload_fw_run(int debug) {
+    return session_run(debug, false);
+}
+
+int vfs7552_identify_run(int debug) {
+    return session_run(debug, true);
 }
