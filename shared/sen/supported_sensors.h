@@ -338,8 +338,8 @@ static const hack_touchid_sensor_t HACK_TOUCHID_SENSORS[] = {
         /* Broadcom BCM5880 / Dell ControlVault2, 0a5c:5834 (GitHub issue
          * #21). Match-on-chip. Only the probe exists (--probe-bcm5880). */
         .family              = "bcm5880",
-        .deps_build          = HT_DEP_LIBUSB,
-        .deps_runtime        = HT_DEP_LIBUSB,
+        .deps_build          = HT_DEP_LIBUSB | HT_DEP_OPENSSL,
+        .deps_runtime        = HT_DEP_LIBUSB | HT_DEP_OPENSSL,
         .display_name        = "Broadcom BCM5880",
         .vid                  = 0x0a5c,
         .pid                  = 0x5834,
