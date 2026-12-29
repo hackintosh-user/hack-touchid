@@ -136,11 +136,12 @@ case ",$FAMILIES," in
         ;;
 esac
 
-# Broadcom BCM5880 (0a5c:5834): libusb-only probe.
+# Broadcom BCM5880 (0a5c:5834): probe and encrypted session (OpenSSL).
 case ",$FAMILIES," in
     *,bcm5880,*)
-        SENSOR_SRC="$SENSOR_SRC bcm5880/bcm5880_probe.c"
-        CFLAGS="-DHT_WITH_BCM5880 $CFLAGS"
+        SENSOR_SRC="$SENSOR_SRC bcm5880/bcm5880_probe.c bcm5880/bcm5880_session.c"
+        CFLAGS="-DHT_WITH_BCM5880 $CFLAGS -I$HT_OPENSSL_PREFIX/include"
+        LDFLAGS="$LDFLAGS -L$HT_OPENSSL_PREFIX/lib -lssl -lcrypto"
         ;;
 esac
 
