@@ -72,7 +72,7 @@ jobs:
             goodix/goodix_probe.c \
             cs9711/cs9711_probe.c cs9711/cs9711_capture.c \
             bcm5880/bcm5880_probe.c bcm5880/bcm5880_session.c \
-            fpc/fpc_probe.c
+            fpc/fpc_probe.c fpc/fpc_session.c
           # NOTE (Aug 2026): metallica_mis_tls.c/init_flash.c had been sitting in
           # the tree since Aug 19-20 without appearing in this list at all --
           # meaning cppcheck (and the build jobs below, which also don't
