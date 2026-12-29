@@ -351,8 +351,8 @@ static const hack_touchid_sensor_t HACK_TOUCHID_SENSORS[] = {
         /* Fingerprint Cards FPC1022, 10a5:9200 (GitHub issue #31).
          * Match-on-host. Only the probe exists (--probe-fpc). */
         .family              = "fpc",
-        .deps_build          = HT_DEP_LIBUSB,
-        .deps_runtime        = HT_DEP_LIBUSB,
+        .deps_build          = HT_DEP_LIBUSB | HT_DEP_OPENSSL,
+        .deps_runtime        = HT_DEP_LIBUSB | HT_DEP_OPENSSL,
         .display_name        = "FPC1022",
         .vid                  = 0x10a5,
         .pid                  = 0x9200,
