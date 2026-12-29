@@ -118,6 +118,7 @@
 
 #ifdef HT_WITH_FPC
 #include "fpc_probe.h"
+#include "fpc_session.h"
 #endif
 
 #define VFS5011_VID 0x138a
@@ -917,6 +918,7 @@ static bool g_session_bcm5880_mode = false; /* --session-bcm5880 */
 
 /* --probe-fpc: tester probe, survives the sudo re-exec. */
 static bool g_probe_fpc_mode = false;
+static bool g_session_fpc_mode = false; /* --session-fpc */
 
 /* Set by argv parsing in main() when "--check-updates" is passed.
  * Same headless-dispatch pattern as g_diag_pid_mode/g_deploy_agent_mode
@@ -2268,6 +2270,7 @@ static void print_usage(void) {
     printf("  --probe-bcm5880     Broadcom BCM5880 (0a5c:5834): USB probe and exit (tester tool, run with --debug)\n");
     printf("  --session-bcm5880   BCM5880: open an encrypted session and exit (tester tool)\n");
     printf("  --probe-fpc         FPC1022 (10a5:9200): read-only USB probe and exit (tester tool, run with --debug)\n");
+    printf("  --session-fpc       FPC1022: open the TLS session and exit (tester tool)\n");
     printf("  --cli               Skip the preference pane question and start the CLI client\n");
     printf("  --pane              Open the installed preference pane instead of the CLI client\n");
     printf("  --list-fingers      Print the enrolled prints as JSON and exit (used by the Settings pane)\n");
@@ -9463,7 +9466,8 @@ static int run_goodix_tools(void) {
  * user how to rebuild. */
 static int run_fpc_tools(void) {
 #ifdef HT_WITH_FPC
-    return fpc_probe_run(g_metallica_mis_debug);
+    return g_session_fpc_mode ? fpc_session_run(g_metallica_mis_debug)
+                              : fpc_probe_run(g_metallica_mis_debug);
 #else
     vfsc_warn("This build has no FPC1022 support. Rebuild with:\n");
     vfsc_warn("  ./prep_and_build.sh --sensor fpc\n");
@@ -9693,6 +9697,10 @@ int main(int argc, char **argv) {
             g_probe_fpc_mode = true;
             g_verbose_boot = false;
         }
+        if (strcmp(argv[i], "--session-fpc") == 0) {
+            g_session_fpc_mode = true;
+            g_verbose_boot = false;
+        }
         if (strcmp(argv[i], "--fpbootd-daemon") == 0) {
             g_fpbootd_daemon_mode = true;
         }
@@ -9791,6 +9799,7 @@ int main(int argc, char **argv) {
         if (g_probe_bcm5880_mode) sudo_argv[ai++] = "--probe-bcm5880";
         if (g_session_bcm5880_mode) sudo_argv[ai++] = "--session-bcm5880";
         if (g_probe_fpc_mode) sudo_argv[ai++] = "--probe-fpc";
+        if (g_session_fpc_mode) sudo_argv[ai++] = "--session-fpc";
         if (g_fpbootd_daemon_mode) sudo_argv[ai++] = "--fpbootd-daemon";
         if (g_fingers_cmd == HT_FINGERS_LIST) sudo_argv[ai++] = "--list-fingers";
         if (g_fingers_cmd == HT_FINGERS_RENAME) sudo_argv[ai++] = "--rename-finger";
@@ -9934,7 +9943,7 @@ int main(int argc, char **argv) {
     if (g_probe_bcm5880_mode || g_session_bcm5880_mode) {
         return run_bcm5880_tools();
     }
-    if (g_probe_fpc_mode) {
+    if (g_probe_fpc_mode || g_session_fpc_mode) {
         return run_fpc_tools();
     }
 
