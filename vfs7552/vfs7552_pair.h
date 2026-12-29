@@ -17,4 +17,8 @@ int vfs7552_upload_fw_run(int debug);
 /* Read-only: prints ROM info and sensor type of a paired sensor. */
 int vfs7552_identify_run(int debug);
 
+/* Calibrates the sensor (needs pairing and firmware). Nothing is written to
+ * its flash. */
+int vfs7552_calibrate_run(int debug);
+
 #endif
