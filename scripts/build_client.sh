@@ -145,11 +145,12 @@ case ",$FAMILIES," in
         ;;
 esac
 
-# FPC1022 (10a5:9200): libusb-only probe.
+# FPC1022 (10a5:9200): probe and TLS session (OpenSSL).
 case ",$FAMILIES," in
     *,fpc,*)
-        SENSOR_SRC="$SENSOR_SRC fpc/fpc_probe.c"
-        CFLAGS="-DHT_WITH_FPC $CFLAGS"
+        SENSOR_SRC="$SENSOR_SRC fpc/fpc_probe.c fpc/fpc_session.c"
+        CFLAGS="-DHT_WITH_FPC $CFLAGS -I$HT_OPENSSL_PREFIX/include"
+        LDFLAGS="$LDFLAGS -L$HT_OPENSSL_PREFIX/lib -lssl -lcrypto"
         ;;
 esac
 
