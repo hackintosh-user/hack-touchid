@@ -30,6 +30,7 @@
 #include "mmis_factory_bits.h"
 #include "mmis_rom_info.h"
 #include "vfs7552_pair.h"
+#include "vfs7552_calibrate.h"
 #include "vfs7552_probe.h"
 
 #define EP_OUT     0x01
@@ -423,7 +424,10 @@ static int identify(metallica_mis_tls_t *tls, unsigned char *rsp) {
 }
 
 /* Opens the paired session, then identifies or uploads. */
-static int session_run(int debug, bool identify_only) {
+typedef enum { JOB_UPLOAD, JOB_IDENTIFY, JOB_CALIBRATE } session_job_t;
+
+static int session_run(int debug, session_job_t job) {
+    const bool upload_job = job == JOB_UPLOAD;
     dev_t_7552 d = { 0 };
     metallica_mis_tls_t tls;
     metallica_mis_identity_t id = { 0 };
@@ -435,12 +439,12 @@ static int session_run(int debug, bool identify_only) {
     char path[PATH_MAX];
     int tls_ready = 0, rc = 1;
 
-    if (!identify_only) {
+    if (upload_job) {
         if (!vfs7552_firmware_is_present() && !vfs7552_firmware_fetch()) return 1;
         if (vfs7552_firmware_path(path, sizeof(path)) != 0) return 1;
         raw = load_fwext(path, &body, &body_len, &sig);
     }
-    if (!identify_only && !raw) {
+    if (upload_job && !raw) {
         fprintf(stderr, "vfs7552: could not read firmware file %s\n", path);
         return 1;
     }
@@ -471,8 +475,11 @@ static int session_run(int debug, bool identify_only) {
     }
     if (metallica_mis_tls_open(&tls, &id) != 0) goto done;
 
-    if (identify_only) {
+    if (job == JOB_IDENTIFY) {
         if (identify(&tls, rsp) != 0) goto done;
+    } else if (job == JOB_CALIBRATE) {
+        /* identify() prints the minor/major the tables were chosen for. */
+        if (identify(&tls, rsp) != 0 || vfs7552_calibrate(&tls, d.ctx, d.h) != 0) goto done;
     } else if (upload(&tls, body, body_len, sig, rsp) < 0) {
         goto done;
     }
@@ -495,9 +502,13 @@ done:
 }
 
 int vfs7552_upload_fw_run(int debug) {
-    return session_run(debug, false);
+    return session_run(debug, JOB_UPLOAD);
 }
 
 int vfs7552_identify_run(int debug) {
-    return session_run(debug, true);
+    return session_run(debug, JOB_IDENTIFY);
+}
+
+int vfs7552_calibrate_run(int debug) {
+    return session_run(debug, JOB_CALIBRATE);
 }
