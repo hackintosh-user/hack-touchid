@@ -2255,6 +2255,7 @@ static void print_usage(void) {
     printf("  --verify-test       Metallica MIS: calibrate, touch once, match against a print saved by\n");
     printf("                      --enroll-test and exit (experimental, run with --debug)\n");
     printf("  --capture-elan      ELAN 04f3:0c6e: capture statistics only, no auth setup or image save\n");
+    printf("  --report            Zip a tester report (system info and read-only probe) to attach to an issue\n");
     printf("  --probe-7552        VFS7552 (138a:0092, 138a:00ab): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --fetch-fw-7552     VFS7552: download HP's SoftPaq, verify it and extract the firmware, then exit\n");
     printf("  --pair-7552         VFS7552: factory reset and pair the sensor (ERASES its fingerprints, asks first)\n");
@@ -9564,6 +9565,19 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_usage();
             return 0;
+        }
+    }
+
+    /* --report: runs scripts/report.sh. Before the sudo re-exec, so the zip
+     * belongs to the user; the probe it runs asks for sudo itself. */
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--report") == 0) {
+            init_exec_dir(argv[0]);
+            char script[PATH_MAX + 32];
+            snprintf(script, sizeof(script), "%s/scripts/report.sh", g_exec_dir);
+            execl("/bin/bash", "bash", script, (char *)NULL);
+            vfsc_err("Could not run %s\n", script);
+            return 1;
         }
     }
 
