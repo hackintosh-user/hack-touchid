@@ -47,7 +47,7 @@ done
     echo "macOS: $(sw_vers -productVersion) ($(sw_vers -buildVersion)), $(uname -m)"
     echo "Mac model (SMBIOS): $(sysctl -n hw.model)"
     echo "CPU: $(sysctl -n machdep.cpu.brand_string)"
-    echo "HTID: $(head -1 "$ROOT/VERSION.txt" 2>/dev/null)"
+    echo "HTID: $(tr '\n' ' ' < "$ROOT/VERSION.txt" 2>/dev/null)"
     echo "Commit: $(git -C "$ROOT" log -1 --format='%h %cs' 2>/dev/null || echo unknown)"
     echo "Sensor: ${SENSOR:-no sensor with a probe found}"
     echo "USB devices:"
