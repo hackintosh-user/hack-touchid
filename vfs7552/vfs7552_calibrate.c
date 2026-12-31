@@ -147,3 +147,118 @@ int vfs7552_calibrate(metallica_mis_tls_t *tls, libusb_context *ctx, libusb_devi
     }
     return 0;
 }
+
+/* ---- one finger capture ------------------------------------------------ */
+
+#define EP_INT 0x83
+
+/* Returns the number of bytes received, 0 on timeout, -1 on a USB error. */
+static int wait_int(libusb_device_handle *h, uint8_t *buf, int cap, int total_ms) {
+    for (int waited = 0; waited < total_ms; waited += 100) {
+        int got = 0;
+        int r = libusb_interrupt_transfer(h, EP_INT, buf, cap, &got, 100);
+        if (r == 0 && got > 0) {
+            printf("  interrupt:");
+            for (int i = 0; i < got && i < 16; i++) printf(" %02x", buf[i]);
+            printf("\n");
+            return got;
+        }
+        if (r != 0 && r != LIBUSB_ERROR_TIMEOUT) {
+            fprintf(stderr, "vfs7552: interrupt read failed: %s\n", libusb_error_name(r));
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static size_t load(const char *name, uint8_t *out, size_t max) {
+    FILE *f = fopen(name, "rb");
+    if (!f) return 0;
+    size_t n = fread(out, 1, max, f);
+    fclose(f);
+    return n;
+}
+
+int vfs7552_capture(metallica_mis_tls_t *tls, libusb_device_handle *h) {
+    static uint8_t cmd[32768], scratch[65536], fcv[4096], calib[CALIB_MAX], rsp[16384];
+    uint8_t prog[VFS7552_TYPE0581_PROG_MAX_LEN], intr[64];
+    size_t prog_len = 0, lines = 0, fcv_len = 0;
+    int rc = -1, w;
+
+    size_t calib_len = load("htid-7552-calib-data.bin", calib, sizeof(calib));
+    if (!calib_len || calib_len % VFS7552_TYPE0581_BYTES_PER_LINE) {
+        fprintf(stderr, "vfs7552: htid-7552-calib-data.bin missing or damaged, run --calibrate-7552 first\n");
+        return -1;
+    }
+    vfs7552_type0581_build_prog(prog, &prog_len);
+    if (!mmis_get_lines_per_frame(prog, prog_len, VFS7552_TYPE0581_REPEAT_MULTIPLIER, &lines) ||
+        !metallica_mis_get_factory_calibration_values(tls, fcv, sizeof(fcv), &fcv_len)) {
+        fprintf(stderr, "vfs7552: could not prepare the capture\n");
+        return -1;
+    }
+    size_t cmd_len = mmis_build_cmd_02(
+        MMIS_CAPTURE_IDENTIFY, prog, prog_len,
+        VFS7552_TYPE0581_BYTES_PER_LINE, VFS7552_TYPE0581_CALIBRATION_FRAMES, lines,
+        VFS7552_TYPE0581_REPEAT_MULTIPLIER, VFS7552_TYPE0581_KEY_CALIBRATION_LINE,
+        fcv, fcv_len, calib, calib_len,
+        VFS7552_TYPE0581_LINES_PER_CALIBRATION_DATA, VFS7552_TYPE0581_LINE_WIDTH,
+        VFS7552_TYPE0581_CALIB_BLOB, sizeof(VFS7552_TYPE0581_CALIB_BLOB),
+        cmd, sizeof(cmd), scratch, sizeof(scratch));
+    if (!cmd_len) {
+        fprintf(stderr, "vfs7552: could not build the capture command\n");
+        return -1;
+    }
+
+    int n = metallica_mis_tls_cmd(tls, cmd, cmd_len, rsp, sizeof(rsp));
+    if (n < 2 || rsp[0] || rsp[1]) {
+        fprintf(stderr, "vfs7552: capture command refused (len %d, status 0x%02x%02x)\n",
+                n, n >= 2 ? rsp[1] : 0, n >= 2 ? rsp[0] : 0);
+        goto done;
+    }
+    if (wait_int(h, intr, sizeof(intr), 5000) <= 0 || intr[0] != 0) {
+        fprintf(stderr, "vfs7552: the sensor did not start the capture\n");
+        goto done;
+    }
+
+    printf("\nTouch the sensor now, then lift your finger (30 seconds).\n");
+    fflush(stdout);
+    for (;;) {
+        w = wait_int(h, intr, sizeof(intr), 30000);
+        if (w <= 0) {
+            fprintf(stderr, "vfs7552: no finger seen\n");
+            goto done;
+        }
+        if (intr[0] == 2) break;
+        if (intr[0] == 3 && w >= 3 && (intr[2] & 4)) goto captured;
+    }
+    do {
+        w = wait_int(h, intr, sizeof(intr), 10000);
+        if (w < 3 || intr[0] != 3) {
+            fprintf(stderr, "vfs7552: the capture did not complete\n");
+            goto done;
+        }
+    } while (!(intr[2] & 4));
+
+captured: {
+        static const uint8_t status2[5] = { 0x51, 0x00, 0x20, 0x00, 0x00 };
+        n = metallica_mis_tls_cmd(tls, status2, sizeof(status2), rsp, sizeof(rsp));
+        /* status u16, length u32, then x, y, w1, w2 (u16) and error (u32) */
+        if (n < 18 || rsp[0] || rsp[1]) {
+            fprintf(stderr, "vfs7552: could not read the capture result\n");
+            goto done;
+        }
+        unsigned err = rsp[14] | (rsp[15] << 8) | ((unsigned)rsp[16] << 16) | ((unsigned)rsp[17] << 24);
+        printf("\ncapture result: x=%u y=%u w1=%u w2=%u error=0x%08x\n",
+               rsp[6] | (rsp[7] << 8), rsp[8] | (rsp[9] << 8),
+               rsp[10] | (rsp[11] << 8), rsp[12] | (rsp[13] << 8), err);
+        if (err) goto done;
+        printf("The sensor accepted the finger.\n");
+        rc = 0;
+    }
+
+done: {
+        static const uint8_t stop[1] = { 0x04 };
+        metallica_mis_tls_cmd(tls, stop, sizeof(stop), rsp, sizeof(rsp));
+    }
+    return rc;
+}
