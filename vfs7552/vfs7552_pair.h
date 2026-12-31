@@ -21,4 +21,7 @@ int vfs7552_identify_run(int debug);
  * its flash. */
 int vfs7552_calibrate_run(int debug);
 
+/* One finger capture test (run --calibrate-7552 first). Enrolls nothing. */
+int vfs7552_capture_run(int debug);
+
 #endif
