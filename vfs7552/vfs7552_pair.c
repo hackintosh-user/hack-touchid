@@ -424,7 +424,7 @@ static int identify(metallica_mis_tls_t *tls, unsigned char *rsp) {
 }
 
 /* Opens the paired session, then identifies or uploads. */
-typedef enum { JOB_UPLOAD, JOB_IDENTIFY, JOB_CALIBRATE } session_job_t;
+typedef enum { JOB_UPLOAD, JOB_IDENTIFY, JOB_CALIBRATE, JOB_CAPTURE } session_job_t;
 
 static int session_run(int debug, session_job_t job) {
     const bool upload_job = job == JOB_UPLOAD;
@@ -480,6 +480,8 @@ static int session_run(int debug, session_job_t job) {
     } else if (job == JOB_CALIBRATE) {
         /* identify() prints the minor/major the tables were chosen for. */
         if (identify(&tls, rsp) != 0 || vfs7552_calibrate(&tls, d.ctx, d.h) != 0) goto done;
+    } else if (job == JOB_CAPTURE) {
+        if (identify(&tls, rsp) != 0 || vfs7552_capture(&tls, d.h) != 0) goto done;
     } else if (upload(&tls, body, body_len, sig, rsp) < 0) {
         goto done;
     }
@@ -507,6 +509,10 @@ int vfs7552_upload_fw_run(int debug) {
 
 int vfs7552_identify_run(int debug) {
     return session_run(debug, JOB_IDENTIFY);
+}
+
+int vfs7552_capture_run(int debug) {
+    return session_run(debug, JOB_CAPTURE);
 }
 
 int vfs7552_calibrate_run(int debug) {
