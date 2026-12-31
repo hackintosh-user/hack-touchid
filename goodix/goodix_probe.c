@@ -17,8 +17,9 @@
  * Lesser General Public License for more details.
  *
  * Where the facts come from: the public notes of the Linux 27c6:5125 work
- * list the transport as interface 0 with bulk OUT 0x01, bulk IN 0x81 (64 byte
- * packets) and an interrupt IN 0x82, and say a clean start waits for a quiet
+ * list bulk OUT 0x01, bulk IN 0x81 (64 byte
+ * packets) and an interrupt IN 0x82. A real unit (issue #22) has the bulk pair
+ * on interface 1 (CDC data) and the interrupt endpoint on interface 0, and say a clean start waits for a quiet
  * receive path first. This file only checks those facts against the real
  * descriptors. No code or tables were taken from that project (it is
  * GPL-2.0-or-later, this probe is its own LGPL implementation), and no
@@ -27,7 +28,7 @@
  * What it checks, in order:
  *   1. the sensor enumerates (27c6:5125) and what its device and
  *      interface/endpoint descriptors look like;
- *   2. interface 0 can be claimed (the first thing that can go wrong on
+ *   2. interface 0 and the bulk IN interface can be claimed (the first thing that can go wrong on
  *      macOS if something else owns the reader);
  *   3. the standard GET_STATUS control read (IN direction, allowed to fail);
  *   4. a short passive listen on the bulk IN endpoint. A timeout with no data
@@ -75,9 +76,9 @@ static const char *xfer_name(uint8_t attr) {
     }
 }
 
-/* Prints every interface/endpoint and picks the first bulk IN endpoint of
- * interface 0. Leaves the default in place if none is found. */
-static void print_config(libusb_device *dev, uint8_t *ep_in) {
+/* Prints every interface/endpoint and picks the first bulk IN endpoint and
+ * its interface. Leaves the default in place if none is found. */
+static void print_config(libusb_device *dev, uint8_t *ep_in, int *ep_in_ifc) {
     struct libusb_config_descriptor *cfg = NULL;
     int r = libusb_get_active_config_descriptor(dev, &cfg);
     if (r != 0) r = libusb_get_config_descriptor(dev, 0, &cfg);
@@ -101,16 +102,20 @@ static void print_config(libusb_device *dev, uint8_t *ep_in) {
                        ep->bEndpointAddress,
                        (ep->bEndpointAddress & 0x80) ? "IN " : "OUT",
                        xfer_name(ep->bmAttributes), ep->wMaxPacketSize, ep->bInterval);
-                if (alt->bInterfaceNumber != 0 || a != 0) continue;
+                if (a != 0) continue;
                 int type = ep->bmAttributes & LIBUSB_TRANSFER_TYPE_MASK;
                 int is_in = (ep->bEndpointAddress & 0x80) != 0;
-                if (type == LIBUSB_TRANSFER_TYPE_BULK && is_in && !found_in) { *ep_in = ep->bEndpointAddress; found_in = 1; }
+                if (type == LIBUSB_TRANSFER_TYPE_BULK && is_in && !found_in) {
+                    *ep_in = ep->bEndpointAddress;
+                    *ep_in_ifc = alt->bInterfaceNumber;
+                    found_in = 1;
+                }
             }
         }
     }
     libusb_free_config_descriptor(cfg);
     if (!found_in)
-        printf("note: no bulk IN endpoint found on interface 0, falling back to 0x%02x\n", *ep_in);
+        printf("note: no bulk IN endpoint found on any interface, falling back to 0x%02x\n", *ep_in);
     else if (*ep_in != PROBE_EP_IN_DEFAULT)
         printf("note: bulk IN endpoint differs from the Linux notes' 0x%02x\n", PROBE_EP_IN_DEFAULT);
 }
@@ -160,7 +165,8 @@ int goodix_probe_run(int debug) {
            d.bDeviceClass, d.bDeviceSubClass, d.bDeviceProtocol, d.bMaxPacketSize0, d.bNumConfigurations);
 
     uint8_t ep_in = PROBE_EP_IN_DEFAULT;
-    print_config(found, &ep_in);
+    int ep_in_ifc = 0;
+    print_config(found, &ep_in, &ep_in_ifc);
 
     libusb_device_handle *h = NULL;
     int r = libusb_open(found, &h);
@@ -190,6 +196,18 @@ int goodix_probe_run(int debug) {
         return 1;
     }
 
+    if (ep_in_ifc != 0) {
+        r = libusb_claim_interface(h, ep_in_ifc);
+        printf("claim interface %d: %s\n", ep_in_ifc, libusb_error_name(r));
+        if (r != 0) {
+            printf("The data interface could not be claimed. Send this log as it is.\n");
+            libusb_release_interface(h, 0);
+            libusb_close(h);
+            libusb_exit(ctx);
+            return 1;
+        }
+    }
+
     /* Standard GET_STATUS, device recipient. Allowed to fail. */
     unsigned char st[2];
     printf("\n> control read: GET_STATUS (device)\n");
@@ -214,6 +232,7 @@ int goodix_probe_run(int debug) {
         free(buf);
     }
 
+    if (ep_in_ifc != 0) libusb_release_interface(h, ep_in_ifc);
     libusb_release_interface(h, 0);
     libusb_close(h);
     libusb_exit(ctx);
