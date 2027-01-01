@@ -1809,7 +1809,7 @@ int main(int argc, char **argv) {
     }
     if (g_metallica_mis_debug) {
         mmis_dbg("debug logging ON (level %d). Every USB transfer, TLS command/reply and DB call "
-                 "will be printed to stderr. Capture with: 2>&1 | tee ~/htid-debug.log",
+                 "will be printed to stderr. Capture with: script -q ~/htid-debug.log <your command>",
                  g_metallica_mis_debug);
     }
 
