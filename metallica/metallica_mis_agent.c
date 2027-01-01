@@ -55,6 +55,7 @@
 #include "metallica_mis_enroll.h"
 #include "hack-touchid-menubar-ipc.h"
 #include "hack-touchid-pam-server.h" /* v2.1.0: fingerprint for sudo/su through pam_hacktouchid.so */
+#include "../shared/stats/htid_stats.h"
 
 /* Passed in by scripts/build_metallica_agent.sh from VERSION.txt. */
 #ifndef HT_AGENT_VERSION
@@ -1208,6 +1209,7 @@ static void abandon_episode(const char *why) {
 
 /* The sensor said MATCH. Same safety checks and typing as the VFS5011 daemon. */
 static void handle_match(void) {
+    htid_stats_record("match", 0);
     if (atomic_load(&g_trigger_source) == TRIGGER_PAM) {
         /* PAM episode: tell the waiting module, type nothing. */
         print_timestamp();
@@ -1307,6 +1309,7 @@ static void handle_match(void) {
 }
 
 static void handle_no_match(void) {
+    htid_stats_record("miss", 0);
     play_failure_sound();
     int fails = atomic_fetch_add(&g_failed_swipes, 1) + 1;
     bool fail_is_pam = (atomic_load(&g_trigger_source) == TRIGGER_PAM);
