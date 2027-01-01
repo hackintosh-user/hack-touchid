@@ -228,8 +228,8 @@ int vfs7552_capture(metallica_mis_tls_t *tls, libusb_device_handle *h) {
             fprintf(stderr, "vfs7552: no finger seen\n");
             goto done;
         }
+        /* Only type 2 means a finger. Type 3 can arrive with none (#5). */
         if (intr[0] == 2) break;
-        if (intr[0] == 3 && w >= 3 && (intr[2] & 4)) goto captured;
     }
     do {
         w = wait_int(h, intr, sizeof(intr), 10000);
@@ -239,7 +239,7 @@ int vfs7552_capture(metallica_mis_tls_t *tls, libusb_device_handle *h) {
         }
     } while (!(intr[2] & 4));
 
-captured: {
+    {
         static const uint8_t status2[5] = { 0x51, 0x00, 0x20, 0x00, 0x00 };
         n = metallica_mis_tls_cmd(tls, status2, sizeof(status2), rsp, sizeof(rsp));
         /* status u16, length u32, then x, y, w1, w2 (u16) and error (u32) */
