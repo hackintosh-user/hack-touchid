@@ -7,6 +7,10 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 
 <!-- Newest first: add new groups and new bullets at the top. -->
 
+### Unlock statistics
+
+- New, experimental: the VFS5011 and Metallica MIS daemons keep a local count of matches and misses (Metallica also logs how long the sensor takes to open). `--stats` shows the last 7 days and `--report` includes it. Nothing is sent anywhere. Redeploy to start counting.
+
 ### Main menu privacy
 
 - The `Fingers` row now shows only how many are enrolled, not their names.
