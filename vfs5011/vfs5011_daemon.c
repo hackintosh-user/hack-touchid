@@ -62,6 +62,7 @@
 #include "hack-touchid-matcher.h"
 #include "hack-touchid-menubar-ipc.h"
 #include "hack-touchid-pam-server.h" /* v2.1.0: fingerprint for sudo/su through pam_hacktouchid.so */
+#include "../shared/stats/htid_stats.h"
 
 #define VFS5011_VID 0x138a
 #define VFS5011_PID 0x0018
@@ -2214,6 +2215,7 @@ static void *polling_thread_main(void *arg) {
         if (best_score >= match_threshold && atomic_load(&g_trigger_source) == TRIGGER_PAM) {
             /* PAM episode: tell the waiting module, type nothing. */
             print_timestamp();
+            htid_stats_record("match", 0);
             printf("MATCH -- PAM request approved.\n");
             play_success_sound();
             vfs5011_episode_matched();
@@ -2223,6 +2225,7 @@ static void *polling_thread_main(void *arg) {
             settle_to_idle();
         } else if (best_score >= match_threshold) {
             print_timestamp();
+            htid_stats_record("match", 0);
             printf("MATCH -- checking target is still focused before typing...\n");
 
             trigger_source_t source = atomic_load(&g_trigger_source);
@@ -2297,6 +2300,7 @@ static void *polling_thread_main(void *arg) {
              * succeeded above) but didn't match any enrolled finger
              * well enough -- give an audible reject cue and let the
              * loop immediately try the next swipe. */
+            htid_stats_record("miss", 0);
             play_failure_sound();
             led_queue_red();
 
