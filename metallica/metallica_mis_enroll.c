@@ -919,7 +919,6 @@ int metallica_mis_do_verify_guided(void) { return verify_impl(true); }
 static metallica_mis_tls_t s_agent_tls;
 static enroll_ctx_t s_agent_ctx;
 static bool s_agent_open = false;
-static bool s_agent_calibrated = false;   /* calibration data kept in memory across reopen */
 static int s_agent_prints = 0;
 
 void metallica_mis_agent_set_abort_cb(int (*cb)(void)) { s_abort_cb = cb; }
@@ -937,7 +936,6 @@ int metallica_mis_agent_open(void) {
     int rc = -1;
     bool device_open = false;
     long long t0 = mmis_agent_now_ms(), t_usb = t0, t_dev = t0, t_sess = t0, t_db = t0, t_cal = t0;
-    bool calibrated_now = false;
 
     if (metallica_mis_open_device() != 0) goto fail;
     device_open = true;
@@ -954,20 +952,18 @@ int metallica_mis_agent_open(void) {
     s_agent_prints = users;
     t_db = mmis_agent_now_ms();
 
-    if (!s_agent_calibrated) {
-        if (ctx_setup(&s_agent_tls, &s_agent_ctx, "agent") != 0) goto fail;
-        if (metallica_mis_do_calibrate_ex(&s_agent_tls, s_agent_ctx.calib, sizeof(s_agent_ctx.calib),
-                                          &s_agent_ctx.calib_len) != 0) goto fail;
-        s_agent_calibrated = true;
-        calibrated_now = true;
-    }
+    /* Calibrate on every open: reusing a kept baseline caused phantom misses with no finger (#23). */
+    memset(&s_agent_ctx, 0, sizeof(s_agent_ctx));
+    if (ctx_setup(&s_agent_tls, &s_agent_ctx, "agent") != 0) goto fail;
+    if (metallica_mis_do_calibrate_ex(&s_agent_tls, s_agent_ctx.calib, sizeof(s_agent_ctx.calib),
+                                      &s_agent_ctx.calib_len) != 0) goto fail;
     t_cal = mmis_agent_now_ms();
     s_agent_open = true;
     g_mmis_db_quiet = 0;
     printf("metallica_mis: [timing] sensor open took %lld ms: device+init %lld, session %lld "
-           "(includes any reset after a TLS alert), print list %lld, calibration %s%lld.\n",
+           "(includes any reset after a TLS alert), print list %lld, calibration %lld.\n",
            t_cal - t0, t_dev - t0, t_sess - t_dev, t_db - t_sess,
-           calibrated_now ? "" : "skipped, ", calibrated_now ? t_cal - t_db : 0LL);
+           t_cal - t_db);
     printf("metallica_mis: [timing] device+init detail: usb open %lld, rominfo %lld, cmd19 %lld, "
            "fw info %lld, init blob %lld, clean slate %lld, busy retries %d, stale resets %d.\n",
            t_usb - t0, g_mmis_init_timing.rominfo, g_mmis_init_timing.cmd19, g_mmis_init_timing.fwinfo,
@@ -983,10 +979,6 @@ fail:
 }
 
 int metallica_mis_agent_prints(void) { return s_agent_prints; }
-
-void metallica_mis_agent_invalidate_calibration(void) { s_agent_calibrated = false; }
-
-bool metallica_mis_agent_is_calibrated(void) { return s_agent_calibrated; }
 
 void metallica_mis_agent_close(void) {
     if (!s_agent_open) return;
