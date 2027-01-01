@@ -7,6 +7,32 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 
 <!-- Newest first: add new groups and new bullets at the top. -->
 
+### Tester tools
+
+- New: `--report` saves a zip on the Desktop with system info and, for sensors that have one, the probe log. It removes your user name, home path and serial lines, and uploads nothing (`scripts/report.sh`). The report includes the full `VERSION.txt`.
+- The `--debug` hints now use `script -q` instead of `| tee`, which could hide prompts.
+
+### ELAN 04f3:0c4c and 0c00 (test disabled)
+
+- `--test-0c4c` is disabled: after a test run, Windows Hello stopped accepting a tester's finger (#16). The cause is not known yet. The probes still work.
+
+### Goodix 27c6:5125
+
+- Fixed: the probe now claims the interface that holds the bulk endpoints (#22).
+
+### VFS7552 (138a:0092), pairing follow-up
+
+- New, experimental: `--upload-fw-7552` uploads the sensor firmware (#5).
+- New: `--identify-7552` reads the sensor type, read-only (#5).
+- New, experimental: `--calibrate-7552` calibrates and saves the results to files (#5).
+- New, experimental: `--capture-7552` captures one finger after calibration. The image stays on the sensor and nothing is enrolled (#5). Not yet confirmed on hardware.
+
+### BCM5880 and FPC1022
+
+- New, experimental: `--session-bcm5880` opens an encrypted session (#21). Not yet tested on hardware.
+- New, experimental: `--session-fpc` opens a TLS session (#31). Not yet tested on hardware.
+- Both builds now need OpenSSL.
+
 ### Enrollment
 
 - Fixed: leftover letters from a longer message stayed on the enrollment progress line.
