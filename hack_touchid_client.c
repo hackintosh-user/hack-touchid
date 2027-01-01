@@ -9921,7 +9921,7 @@ int main(int argc, char **argv) {
     if (g_metallica_mis_debug) {
         fprintf(stderr, "[dbg] --debug is ON (level %d): every USB transfer, TLS command/reply and sensor "
                          "DB call is printed to stderr. Capture everything with:\n"
-                         "[dbg]   sudo hack-touchid --debug ... 2>&1 | tee ~/htid-debug.log\n",
+                         "[dbg]   script -q ~/htid-debug.log sudo hack-touchid --debug ...\n",
                 g_metallica_mis_debug);
     }
 
