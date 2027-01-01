@@ -8,6 +8,7 @@
 
 #include <time.h>
 #include "metallica_mis_enroll.h"
+#include "../shared/stats/htid_stats.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -955,6 +956,7 @@ int metallica_mis_agent_open(void) {
     t_cal = mmis_agent_now_ms();
     s_agent_open = true;
     g_mmis_db_quiet = 0;
+    htid_stats_record("open", t_cal - t0);
     printf("metallica_mis: [timing] sensor open took %lld ms: device+init %lld, session %lld "
            "(includes any reset after a TLS alert), print list %lld, calibration %s%lld.\n",
            t_cal - t0, t_dev - t0, t_sess - t_dev, t_db - t_sess,
