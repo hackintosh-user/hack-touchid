@@ -52,6 +52,7 @@ done
     echo "Sensor: ${SENSOR:-no sensor with a probe found}"
     echo "USB devices:"
     usb_ids | sed 's/^/  /'
+    bash "$ROOT/scripts/stats.sh"
 } | tee "$LOG"
 
 if [ -n "$FLAG" ]; then
