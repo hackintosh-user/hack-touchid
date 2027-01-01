@@ -2149,11 +2149,7 @@ static void print_menu(void) {
     } else if (g_finger_count == 0) {
         ui_status_row(0, "Fingers", "None enrolled", NULL);
     } else {
-        size_t o = (size_t)snprintf(val, sizeof(val), "%d Enrolled (", g_finger_count);
-        for (int i = 0; i < g_finger_count && o < sizeof(val); i++) {
-            o += (size_t)snprintf(val + o, sizeof(val) - o, "%s%s", i > 0 ? ", " : "", g_finger_labels[i]);
-        }
-        if (o < sizeof(val)) snprintf(val + o, sizeof(val) - o, ")");
+        snprintf(val, sizeof(val), "%d Enrolled", g_finger_count);
         ui_status_row(1, "Fingers", val, NULL);
     }
     printf("\n");
@@ -2179,6 +2175,7 @@ static void print_menu(void) {
     }
     if (g_detected_sensor && !is_metallica_mis_sensor(g_detected_sensor) && !is_elan_sensor(g_detected_sensor)) {
         tools[nt++] = (ui_item_t){ "C", "View Fingerprint", NULL, false };
+        tools[nt++] = (ui_item_t){ "V", "View Enrolled Prints", NULL, false };
         tools[nt++] = (ui_item_t){ "T", "Sensor Test", NULL, false };
     }
     if (nt == 0) tools[nt++] = (ui_item_t){ "-", "No sensor tools", NULL, false };
@@ -4768,6 +4765,61 @@ static void run_fpbootd_daemon(void) {
         write(conn, response, strlen(response));
         close(conn);
     }
+}
+
+/* --- [V] View Enrolled Prints --- */
+/* Lists the enrolled finger names, but only after the user types the stored
+ * login password, so the main menu no longer shows them to anyone looking. */
+static void view_enrolled_prints(void) {
+    char mount_path[PATH_MAX];
+    if (mount_template_volume(mount_path, sizeof(mount_path)) != 0) {
+        vfsc_err("Could not check enrolled fingers: template volume unavailable.\n\n");
+        return;
+    }
+
+    char path[PATH_MAX], stored[256] = "", typed[256] = "";
+    snprintf(path, sizeof(path), "%s/%s", mount_path, PASSWORD_FILENAME);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        if (!fgets(stored, sizeof(stored), f)) stored[0] = '\0';
+        fclose(f);
+        stored[strcspn(stored, "\r\n")] = '\0';
+    }
+
+    bool ok = false;
+    if (!stored[0]) {
+        vfsc_err("No password is stored yet, so the prints cannot be shown.\n\n");
+    } else {
+        printf("Password: ");
+        fflush(stdout);
+        if (read_hidden_line(typed, sizeof(typed)) != 0) {
+            printf("Cancelled.\n\n");
+        } else if (strcmp(typed, stored) != 0) {
+            vfsc_err("Wrong password.\n\n");
+        } else {
+            ok = true;
+        }
+    }
+    memset(stored, 0, sizeof(stored));
+    memset(typed, 0, sizeof(typed));
+
+    if (ok) {
+        char dir[PATH_MAX];
+        snprintf(dir, sizeof(dir), "%s/%s", mount_path, FINGERS_DIRNAME);
+        g_finger_count = list_enrolled_fingers(dir, g_finger_labels, MAX_ENROLLED_FINGERS);
+    }
+    unmount_template_volume();
+    if (!ok) return;
+
+    if (g_finger_count <= 0) {
+        printf("No fingers enrolled yet.\n\n");
+        return;
+    }
+    printf("Enrolled fingers:\n");
+    for (int i = 0; i < g_finger_count; i++) {
+        printf("  [%d] %s\n", i + 1, g_finger_labels[i]);
+    }
+    printf("\n");
 }
 
 /* --- Settings: [1] Delete Fingerprint Templates --- */
@@ -10191,6 +10243,17 @@ int main(int argc, char **argv) {
                     sensor_yield_begin();
                     do_view_fingerprint();
                     sensor_yield_end();
+                } else {
+                    printf("Unrecognized option '%s'. Choose 1, 2, 3, D, S, A, H, X, or Q.\n\n", line);
+                    ran_action = false;
+                }
+                break;
+            case 'V': case 'v':
+                if (g_detected_sensor && !is_metallica_mis_sensor(g_detected_sensor) && !is_elan_sensor(g_detected_sensor)) {
+                    view_enrolled_prints();
+                    printf("Press Return to go back to the main menu...");
+                    fflush(stdout);
+                    getchar();
                 } else {
                     printf("Unrecognized option '%s'. Choose 1, 2, 3, D, S, A, H, X, or Q.\n\n", line);
                     ran_action = false;
