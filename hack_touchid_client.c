@@ -2266,7 +2266,7 @@ static void print_usage(void) {
     printf("  --probe-egis        EGIS ETU905A80-E (1c7a:05a1): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --probe-0c4c        ELAN WBF (04f3:0c4c, 04f3:0c00): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --probe-0c4c-fingers  Same probe, plus the stored user ID of each enrolled finger (read-only)\n");
-    printf("  --test-0c4c         ELAN 04f3:0c4c/0c00: enroll and verify test (adds one print, asks first)\n");
+    printf("  --test-0c4c         ELAN 04f3:0c4c/0c00: test disabled for now (may break Windows Hello, #16)\n");
     printf("  --probe-goodix      Goodix USB (27c6:5125): read-only, listen-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --probe-cs9711      Chipsailing CS9711 (2541:0236): read-only USB probe and exit (tester tool, run with --debug)\n");
     printf("  --capture-cs9711    CS9711: three touch capture test, saves nothing\n");
@@ -9441,7 +9441,13 @@ static int run_egis_tools(void) {
  * to rebuild. */
 static int run_elanmoc2_tools(void) {
 #ifdef HT_WITH_ELANMOC2
-    if (g_test_0c4c_mode) return elanmoc2_test_run(g_metallica_mis_debug);
+    if (g_test_0c4c_mode) {
+        /* Disabled (#16): after a run, Windows Hello stopped accepting the
+         * tester's finger. Keep off until the cause is known. */
+        vfsc_err("--test-0c4c is disabled for now: it may stop Windows Hello fingerprint "
+                 "sign-in from working (issue #16). Nothing was sent to the sensor.\n");
+        return 1;
+    }
     return elanmoc2_probe_run(g_metallica_mis_debug, g_probe_0c4c_fingers ? 1 : 0);
 #else
     vfsc_warn("This build has no ELAN WBF support (it was built for a different sensor).\n");
