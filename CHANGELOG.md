@@ -7,6 +7,11 @@ All notable changes to the Hackintosh-TouchID fingerprint authentication project
 
 <!-- Newest first: add new groups and new bullets at the top. -->
 
+### Main menu privacy
+
+- The `Fingers` row now shows only how many are enrolled, not their names.
+- New: `[V] View Enrolled Prints` under Sensor tools asks for the stored password before listing the names.
+
 ### Tester tools
 
 - New: `--report` saves a zip on the Desktop with system info and, for sensors that have one, the probe log. It removes your user name, home path and serial lines, and uploads nothing (`scripts/report.sh`). The report includes the full `VERSION.txt`.
