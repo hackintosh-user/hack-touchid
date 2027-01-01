@@ -22,7 +22,7 @@
  * All output goes to stderr, prefixed with a "+seconds" timestamp
  * relative to the first debug line, so a log can be read top to
  * bottom without correlating against anything else. Capture it with:
- *   sudo hack-touchid --debug ... 2>&1 | tee ~/htid-debug.log
+ *   script -q ~/htid-debug.log sudo hack-touchid --debug ...
  */
 
 #include <stddef.h>
