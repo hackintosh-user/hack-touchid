@@ -38,6 +38,8 @@ private:
 
     bool start(uint64_t opId, Mode mode, std::string *errorOut);
     bool openUsb(std::string *errorOut);
+    void closeUsb();
+    void abortRead();
     bool capture(uint64_t opId, NTIDGrayFrame &frame, bool &tooShort, std::string &error);
     bool active(uint64_t opId) const { return !stop_ && !sleeping_ && activeOpId_.load() == opId; }
     void log(const std::string &m) const;
@@ -47,6 +49,7 @@ private:
     NTIDSensorCallbacks callbacks_ {};
     NTIDPressSession press_;
     std::mutex mutex_;
+    std::mutex usbMutex_; // keeps aborts from racing a close
     std::vector<NTIDPressGallerySlot> gallery_;
     bool allowAdaptive_ {true};
     std::atomic<bool> opened_ {false}, stop_ {false}, sleeping_ {false}, reopen_ {false};

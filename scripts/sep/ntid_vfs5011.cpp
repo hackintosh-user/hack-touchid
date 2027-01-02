@@ -63,8 +63,18 @@ void NTIDVFS5011Sensor::log(const std::string &m) const {
 }
 
 bool NTIDVFS5011Sensor::openUsb(std::string *errorOut) {
-    usb_.close();
+    std::lock_guard<std::mutex> lock(usbMutex_);
     return usb_.open(kVID, kPID, 0, 0x01, 0x81, errorOut, 0x82);
+}
+
+void NTIDVFS5011Sensor::closeUsb() {
+    std::lock_guard<std::mutex> lock(usbMutex_);
+    usb_.close();
+}
+
+void NTIDVFS5011Sensor::abortRead() {
+    std::lock_guard<std::mutex> lock(usbMutex_);
+    usb_.abortAltIn();
 }
 
 bool NTIDVFS5011Sensor::open(const NTIDSensorInitOptions &, const NTIDSensorCallbacks &callbacks,
@@ -75,6 +85,8 @@ bool NTIDVFS5011Sensor::open(const NTIDSensorInitOptions &, const NTIDSensorCall
     stop_ = sleeping_ = reopen_ = false;
     if (!openUsb(errorOut))
         return false;
+    closeUsb(); // each swipe opens the sensor again
+    log("driver rev 3: reopen per swipe");
     opened_ = true;
     worker_ = std::thread(&NTIDVFS5011Sensor::workerLoop, this);
     return true;
@@ -83,11 +95,10 @@ bool NTIDVFS5011Sensor::open(const NTIDSensorInitOptions &, const NTIDSensorCall
 void NTIDVFS5011Sensor::close() {
     stop_ = true;
     activeOpId_ = 0;
-    usb_.abortTransfers();
-    usb_.abortAltIn();
+    abortRead();
     if (worker_.joinable())
         worker_.join();
-    usb_.close();
+    closeUsb();
     opened_ = false;
 }
 
@@ -125,13 +136,13 @@ bool NTIDVFS5011Sensor::startPresenceDetect(uint64_t opId, std::string *errorOut
 void NTIDVFS5011Sensor::cancelOperation(uint64_t opId) {
     if (opId == 0 || activeOpId_.load() == opId) {
         activeOpId_ = 0;
-        usb_.abortAltIn();
+        abortRead();
     }
 }
 
 void NTIDVFS5011Sensor::prepareForSleep() {
     sleeping_ = true;
-    usb_.abortAltIn();
+    abortRead();
 }
 
 void NTIDVFS5011Sensor::handleWake() {
@@ -144,18 +155,27 @@ bool NTIDVFS5011Sensor::capture(uint64_t opId, NTIDGrayFrame &frame, bool &tooSh
         std::vector<uint8_t> reply;
         for (size_t i = 0; i < count; i++) {
             const usb_action &a = seq[i];
-            if (a.type == ACTION_SEND) {
-                if (!usb_.bulkWrite(a.data, a.size, kIoTimeoutMs, &error))
-                    return false;
-                continue;
-            }
-            reply.assign(a.size, 0);
+            bool ok = false;
             size_t got = 0;
-            bool ok = a.endpoint == VFS5011_IN_ENDPOINT_CTRL
-                          ? usb_.bulkRead(reply.data(), reply.size(), got, kIoTimeoutMs, nullptr, &error)
-                          : usb_.bulkReadAlt(reply.data(), reply.size(), got, kIoTimeoutMs, nullptr, &error);
-            if (!ok || (a.data && (got != static_cast<size_t>(a.correct_reply_size) ||
-                                   memcmp(reply.data(), a.data, got) != 0))) {
+            // A stalled pipe is normal when re-arming after a swipe: clear it and retry, as HTID does.
+            for (int attempt = 0; attempt < 3 && !ok && active(opId); attempt++) {
+                error.clear();
+                if (a.type == ACTION_SEND) {
+                    ok = usb_.bulkWrite(a.data, a.size, kIoTimeoutMs, &error);
+                } else {
+                    reply.assign(a.size, 0);
+                    ok = a.endpoint == VFS5011_IN_ENDPOINT_CTRL
+                             ? usb_.bulkRead(reply.data(), reply.size(), got, kIoTimeoutMs, nullptr, &error)
+                             : usb_.bulkReadAlt(reply.data(), reply.size(), got, kIoTimeoutMs, nullptr, &error);
+                }
+                if (!ok) {
+                    usb_.clearStalls();
+                    usleep(100000U);
+                }
+            }
+            if (ok && a.type != ACTION_SEND && a.data)
+                ok = got == static_cast<size_t>(a.correct_reply_size) && memcmp(reply.data(), a.data, got) == 0;
+            if (!ok) {
                 error = "init step " + std::to_string(i + 1) + " failed " + error;
                 return false;
             }
@@ -229,11 +249,12 @@ void NTIDVFS5011Sensor::workerLoop() {
 
         NTIDGrayFrame frame {};
         bool tooShort = false;
-        if (!capture(opId, frame, tooShort, error)) {
-            usb_.clearStalls();
+        const bool captured_ok = capture(opId, frame, tooShort, error);
+        // HTID's own daemon opens the sensor fresh for every swipe; do the same.
+        closeUsb();
+        if (!captured_ok) {
             if (active(opId)) {
                 log("capture failed: " + error);
-                reopen_ = true;
                 usleep(500000U);
             }
             continue;
